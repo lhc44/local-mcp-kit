@@ -18,7 +18,7 @@ config = {
     "tools": [{
         "name": "read_order", "kind": "mysql", "description": "Read a test order",
         "connection": "orders_test", "inputs": {"order_id": {"type": "integer"}},
-        "sql": "SELECT total_cents, CAST(total_cents / 100 AS DECIMAL(8,2)) AS amount FROM orders WHERE id = ?",
+        "sql": "SELECT total_cents, CAST(total_cents / 100 AS DECIMAL(8,2)) AS amount, '中文' AS label FROM orders WHERE id = ?",
         "bind": ["order_id"],
     }, *[{
         "name": name, "kind": "cli", "description": "Build a result for " + name,
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return json.loads(result.stdout)
 
     found = json.loads(run("read_order", 1)["stdout"])
-    assert found == {"rows": [{"amount": 12.99, "total_cents": 1299}], "row_count": 1, "first": {"amount": 12.99, "total_cents": 1299}}, found
+    assert found == {"rows": [{"amount": 12.99, "total_cents": 1299, "label": "中文"}], "row_count": 1, "first": {"amount": 12.99, "total_cents": 1299, "label": "中文"}}, found
     assert json.loads(run("read_order", 999)["stdout"]) == {"rows": [], "row_count": 0, "first": None}
     high = run("check_order", 1)
     low = run("check_order", 2)

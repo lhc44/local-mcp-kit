@@ -98,7 +98,9 @@ func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) 
 		cfg.TLSConfig = "false"
 	}
 	cfg.Timeout = 5 * time.Second
-	cfg.Params = map[string]string{"charset": "utf8mb4"}
+	if err := cfg.Apply(mysql.Charset("utf8mb4", "")); err != nil {
+		return nil, err
+	}
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, err
