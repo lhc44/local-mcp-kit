@@ -1,0 +1,316 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const (
+	configVersion = 1
+	maxFile       = 2 << 20
+	maxTools      = 100
+	maxSteps      = 32
+)
+
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+var slotPattern = regexp.MustCompile(`\{\{input\.([a-z][a-z0-9_-]{0,63})\}\}`)
+
+type Parameter struct {
+	Type        string `json:"type"`
+	Description string `json:"description,omitempty"`
+}
+
+type Tool struct {
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Inputs      map[string]Parameter `json:"inputs,omitempty"`
+	Kind        string               `json:"kind"`
+	Target      string               `json:"target"`
+	Runtime     string               `json:"runtime,omitempty"`
+	Args        []string             `json:"args,omitempty"`
+	Stdin       string               `json:"stdin,omitempty"`
+	Cwd         string               `json:"cwd,omitempty"`
+	Timeout     int                  `json:"timeoutSeconds,omitempty"`
+	Encoding    string               `json:"encoding,omitempty"`
+}
+
+type Flow struct {
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Inputs      map[string]Parameter `json:"inputs,omitempty"`
+	Steps       []Step               `json:"steps"`
+	Timeout     int                  `json:"timeoutSeconds,omitempty"`
+}
+
+type Step struct {
+	ID   string                     `json:"id"`
+	Tool string                     `json:"tool"`
+	With map[string]json.RawMessage `json:"with,omitempty"`
+}
+
+// An object in a step's with map is a reference; scalar values are literals.
+type Reference struct {
+	Input  string  `json:"input,omitempty"`
+	Step   string  `json:"step,omitempty"`
+	Output string  `json:"output,omitempty"`
+	Field  *string `json:"field,omitempty"`
+}
+
+type Config struct {
+	Version int    `json:"version"`
+	Tools   []Tool `json:"tools"`
+	Flows   []Flow `json:"flows"`
+}
+
+func emptyConfig() Config {
+	return Config{Version: configVersion, Tools: []Tool{}, Flows: []Flow{}}
+}
+
+func readFileJSON(path string, dest any) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, maxFile+1))
+	if err != nil {
+		return err
+	}
+	if len(content) > maxFile {
+		return fmt.Errorf("%s exceeds %d bytes", path, maxFile)
+	}
+	content = bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf})
+	if content = bytes.TrimSpace(content); len(content) == 0 || content[0] != '{' {
+		return fmt.Errorf("%s: expected a JSON object", path)
+	}
+	if err := strictJSON(content, dest); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+func strictJSON(data []byte, dest any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dest); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return errors.New("expected one JSON value")
+	}
+	return nil
+}
+
+func loadConfig(path string, allowMissing bool) (Config, error) {
+	cfg := emptyConfig()
+	err := readFileJSON(path, &cfg)
+	if errors.Is(err, os.ErrNotExist) && allowMissing {
+		return cfg, nil
+	}
+	if err != nil {
+		return Config{}, err
+	}
+	return cfg, cfg.validate()
+}
+
+func saveConfig(path string, cfg Config) error {
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if len(data)+1 > maxFile {
+		return fmt.Errorf("configuration exceeds %d bytes", maxFile)
+	}
+	return atomicWrite(path, append(data, '\n'))
+}
+
+func atomicWrite(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(dir, ".local-mcp-kit-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	_, writeErr := temp.Write(data)
+	if err := errors.Join(writeErr, temp.Sync(), temp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
+}
+
+func (cfg Config) validate() error {
+	if cfg.Version != configVersion {
+		return fmt.Errorf("unsupported config version %d", cfg.Version)
+	}
+	if len(cfg.Tools)+len(cfg.Flows) > maxTools {
+		return fmt.Errorf("at most %d tools and workflows are supported", maxTools)
+	}
+	if cfg.Tools == nil || cfg.Flows == nil {
+		return errors.New("tools and flows must be arrays")
+	}
+	names := make(map[string]bool)
+	tools := make(map[string]Tool)
+	for _, tool := range cfg.Tools {
+		if err := validateEntry(tool.Name, tool.Description, tool.Inputs, names); err != nil {
+			return err
+		}
+		if err := tool.validate(); err != nil {
+			return fmt.Errorf("tool %s: %w", tool.Name, err)
+		}
+		tools[tool.Name] = tool
+	}
+	for _, flow := range cfg.Flows {
+		if err := validateEntry(flow.Name, flow.Description, flow.Inputs, names); err != nil {
+			return err
+		}
+		if err := flow.validate(tools); err != nil {
+			return fmt.Errorf("workflow %s: %w", flow.Name, err)
+		}
+	}
+	return nil
+}
+
+func validateEntry(name, description string, inputs map[string]Parameter, seen map[string]bool) error {
+	if !namePattern.MatchString(name) || seen[name] {
+		return fmt.Errorf("invalid or duplicate name %q (use lowercase ASCII letters, digits, _ or -)", name)
+	}
+	if strings.TrimSpace(description) == "" || len(description) > 4096 {
+		return fmt.Errorf("%s: description must contain 1–4096 bytes", name)
+	}
+	seen[name] = true
+	for key, p := range inputs {
+		if !namePattern.MatchString(key) || !slices.Contains([]string{"string", "integer", "number", "boolean"}, p.Type) {
+			return fmt.Errorf("%s: invalid parameter %q or unsupported type %q", name, key, p.Type)
+		}
+	}
+	return nil
+}
+
+func (tool Tool) validate() error {
+	switch tool.Kind {
+	case "cli":
+		if tool.Runtime != "" {
+			return errors.New("runtime is only for python and jar")
+		}
+	case "python":
+		if !strings.EqualFold(filepath.Ext(tool.Target), ".py") {
+			return errors.New("python target must be a .py file")
+		}
+	case "jar":
+		if !strings.EqualFold(filepath.Ext(tool.Target), ".jar") {
+			return errors.New("jar target must be an executable .jar")
+		}
+	default:
+		return fmt.Errorf("unknown kind %q", tool.Kind)
+	}
+	if strings.TrimSpace(tool.Target) == "" || strings.Contains(tool.Target, "{{") ||
+		strings.Contains(tool.Runtime, "{{") || strings.Contains(tool.Cwd, "{{") {
+		return errors.New("target is required; target, runtime and cwd are fixed")
+	}
+	if err := validateTimeout(tool.Timeout); err != nil {
+		return err
+	}
+	if !slices.Contains([]string{"", "utf-8", "gbk", "gb18030"}, tool.Encoding) {
+		return fmt.Errorf("unsupported output encoding %q", tool.Encoding)
+	}
+	for _, template := range append(slices.Clone(tool.Args), tool.Stdin) {
+		if strings.Contains(slotPattern.ReplaceAllString(template, ""), "{{") {
+			return fmt.Errorf("invalid placeholder in %q", template)
+		}
+		for _, match := range slotPattern.FindAllStringSubmatch(template, -1) {
+			if _, ok := tool.Inputs[match[1]]; !ok {
+				return fmt.Errorf("undeclared parameter %q", match[1])
+			}
+		}
+	}
+	return nil
+}
+
+func validateTimeout(seconds int) error {
+	if seconds < 0 || seconds > 600 {
+		return errors.New("timeoutSeconds must be between 1 and 600, or 0 for the default")
+	}
+	return nil
+}
+
+func (flow Flow) validate(tools map[string]Tool) error {
+	if err := validateTimeout(flow.Timeout); err != nil {
+		return err
+	}
+	if len(flow.Steps) == 0 || len(flow.Steps) > maxSteps {
+		return fmt.Errorf("expected 1–%d steps", maxSteps)
+	}
+	seen := make(map[string]bool)
+	for _, step := range flow.Steps {
+		if !namePattern.MatchString(step.ID) || seen[step.ID] {
+			return fmt.Errorf("invalid or duplicate step ID %q", step.ID)
+		}
+		tool, ok := tools[step.Tool]
+		if !ok {
+			return fmt.Errorf("step %s: unknown registered tool %q", step.ID, step.Tool)
+		}
+		for key := range tool.Inputs {
+			if _, ok := step.With[key]; !ok {
+				return fmt.Errorf("step %s: missing mapping for %q", step.ID, key)
+			}
+		}
+		for key, raw := range step.With {
+			param, ok := tool.Inputs[key]
+			if !ok {
+				return fmt.Errorf("step %s: unknown tool input %q", step.ID, key)
+			}
+			if err := validateBinding(raw, param.Type, flow.Inputs, seen); err != nil {
+				return fmt.Errorf("step %s input %s: %w", step.ID, key, err)
+			}
+		}
+		seen[step.ID] = true
+	}
+	return nil
+}
+
+func validateBinding(raw json.RawMessage, want string, inputs map[string]Parameter, seen map[string]bool) error {
+	if len(raw) == 0 || raw[0] != '{' {
+		_, err := parameterText(raw, want)
+		return err
+	}
+	var ref Reference
+	if err := strictJSON(raw, &ref); err != nil {
+		return err
+	}
+	if ref.Input != "" {
+		input, ok := inputs[ref.Input]
+		if !ok || ref.Step != "" || ref.Output != "" || ref.Field != nil {
+			return fmt.Errorf("invalid workflow input reference %q", ref.Input)
+		}
+		if input.Type != want && !(input.Type == "integer" && want == "number") {
+			return fmt.Errorf("input %q is %s, expected %s", ref.Input, input.Type, want)
+		}
+		return nil
+	}
+	if !seen[ref.Step] {
+		return fmt.Errorf("reference must point to a previous step: %q", ref.Step)
+	}
+	switch ref.Output {
+	case "stdout", "stderr":
+		if want == "string" && ref.Field == nil {
+			return nil
+		}
+	case "json":
+		return nil
+	}
+	return fmt.Errorf("invalid output binding %q for %s", ref.Output, want)
+}

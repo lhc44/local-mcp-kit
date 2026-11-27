@@ -1,0 +1,16 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"os"
+	"os/exec"
+
+	"golang.org/x/sys/unix"
+)
+
+func lockFile(file *os.File) error {
+	return unix.Flock(int(file.Fd()), unix.LOCK_EX)
+}
+
+func configureProcess(cmd *exec.Cmd) {}

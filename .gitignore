@@ -1,0 +1,8 @@
+/dist/
+/local-mcp-kit
+/local-mcp-kit.exe
+/local-mcp-kit.json
+/.local-mcp-kit-*
+*.class
+*.jar
+__pycache__/

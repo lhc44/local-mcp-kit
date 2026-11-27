@@ -1,0 +1,21 @@
+{
+  "name": "text_pipeline",
+  "description": "整理文本中的空白，再统计词数",
+  "inputs": {
+    "text": { "type": "string", "description": "要统计的文本，用空白分词" }
+  },
+  "steps": [
+    {
+      "id": "normalize",
+      "tool": "normalize_text",
+      "with": { "text": { "input": "text" } }
+    },
+    {
+      "id": "count",
+      "tool": "word_count",
+      "with": {
+        "text": { "step": "normalize", "output": "json", "field": "normalized" }
+      }
+    }
+  ]
+}

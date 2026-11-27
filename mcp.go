@@ -1,0 +1,321 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+)
+
+const (
+	modernVersion   = "2026-07-28"
+	legacyVersion   = "2025-11-25"
+	maxRunningCalls = 4
+)
+
+var legacyVersions = []string{legacyVersion, "2025-06-18", "2025-03-26", "2024-11-05"}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type inFlightCall struct {
+	cancel    context.CancelFunc
+	cancelled bool
+}
+
+type toolDefinition struct {
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	InputSchema jsonSchema `json:"inputSchema"`
+}
+
+type jsonSchema struct {
+	Type                 string               `json:"type"`
+	Properties           map[string]Parameter `json:"properties"`
+	Required             []string             `json:"required,omitempty"`
+	AdditionalProperties bool                 `json:"additionalProperties"`
+}
+
+func definition(name, description string, inputs map[string]Parameter) toolDefinition {
+	schema := jsonSchema{Type: "object", Properties: make(map[string]Parameter)}
+	for name, parameter := range inputs {
+		schema.Properties[name] = parameter
+		schema.Required = append(schema.Required, name)
+	}
+	slices.Sort(schema.Required)
+	return toolDefinition{Name: name, Description: description, InputSchema: schema}
+}
+
+func (c Catalog) definitions() []toolDefinition {
+	list := make([]toolDefinition, 0, len(c.tools)+len(c.flows))
+	for _, tool := range c.config.Tools {
+		list = append(list, definition(tool.Name, tool.Description, tool.Inputs))
+	}
+	for _, flow := range c.config.Flows {
+		list = append(list, definition(flow.Name, flow.Description, flow.Inputs))
+	}
+	slices.SortFunc(list, func(a, b toolDefinition) int {
+		if a.Name < b.Name {
+			return -1
+		}
+		if a.Name > b.Name {
+			return 1
+		}
+		return 0
+	})
+	return list
+}
+
+type mcpSession struct {
+	catalog     Catalog
+	ctx         context.Context
+	cancel      context.CancelFunc
+	out         io.Writer
+	outMu       sync.Mutex
+	writeErr    error
+	pending     map[string]*inFlightCall
+	pendingMu   sync.Mutex
+	workers     sync.WaitGroup
+	legacyInit  string
+	legacyReady bool
+}
+
+func serve(ctx context.Context, catalog Catalog, in io.Reader, out io.Writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	s := mcpSession{catalog: catalog, ctx: ctx, cancel: cancel, out: out, pending: make(map[string]*inFlightCall)}
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 64<<10), maxFile)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) != 0 {
+			s.receive(line)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	cancel()
+	s.workers.Wait()
+	return errors.Join(scanner.Err(), s.writeErr)
+}
+
+func (s *mcpSession) reply(id json.RawMessage, result any, e *rpcError) {
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	if s.writeErr != nil {
+		return
+	}
+	s.writeErr = writeJSON(s.out, rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: e}, false)
+	if s.writeErr != nil {
+		s.cancel()
+	}
+}
+
+func (s *mcpSession) replyError(id json.RawMessage, code int, message string) {
+	s.reply(id, nil, &rpcError{Code: code, Message: message})
+}
+
+func requestKey(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return "", false
+	}
+	if raw[0] == '"' {
+		var name string
+		if json.Unmarshal(raw, &name) == nil {
+			return "s:" + name, true
+		}
+	}
+	var n json.Number
+	if (raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9')) && json.Unmarshal(raw, &n) == nil {
+		if !bytes.ContainsAny(raw, ".eE") {
+			return "n:" + n.String(), true
+		}
+	}
+	return "", false
+}
+
+func (s *mcpSession) receive(line []byte) {
+	if !json.Valid(line) {
+		s.replyError(nil, -32700, "Parse error")
+		return
+	}
+	var req rpcRequest
+	if json.Unmarshal(line, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
+		s.replyError(nil, -32600, "Invalid Request")
+		return
+	}
+	if len(req.ID) == 0 {
+		s.notification(req)
+		return
+	}
+	key, ok := requestKey(req.ID)
+	if !ok {
+		s.replyError(nil, -32600, "Invalid request ID")
+		return
+	}
+	var params map[string]json.RawMessage
+	if len(req.Params) > 0 && (req.Params[0] != '{' || json.Unmarshal(req.Params, &params) != nil) {
+		s.replyError(req.ID, -32602, "params must be an object")
+		return
+	}
+	var meta map[string]json.RawMessage
+	if raw := params["_meta"]; len(raw) > 0 && (raw[0] != '{' || json.Unmarshal(raw, &meta) != nil) {
+		s.replyError(req.ID, -32602, "_meta must be an object")
+		return
+	}
+	info := map[string]string{"name": "local-mcp-kit", "version": version}
+	capabilities := map[string]any{"tools": map[string]any{}}
+	supported := append([]string{modernVersion}, legacyVersions...)
+	metaVersion := meta["io.modelcontextprotocol/protocolVersion"]
+	modern := len(metaVersion) > 0 || req.Method == "server/discover"
+	if modern {
+		var requested string
+		if len(metaVersion) > 0 && (json.Unmarshal(metaVersion, &requested) != nil || requested == "") {
+			s.replyError(req.ID, -32602, "invalid MCP protocol version")
+			return
+		}
+		if requested != modernVersion && (requested != "" || req.Method != "server/discover") {
+			s.reply(req.ID, nil, &rpcError{
+				Code: -32022, Message: "Unsupported protocol version",
+				Data: map[string]any{"supported": supported, "requested": requested},
+			})
+			return
+		}
+	}
+	if req.Method == "server/discover" {
+		s.reply(req.ID, map[string]any{
+			"resultType": "complete", "supportedVersions": supported, "capabilities": capabilities,
+			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": info},
+		}, nil)
+		return
+	}
+	if req.Method == "initialize" && !modern {
+		var requested string
+		if json.Unmarshal(params["protocolVersion"], &requested) != nil || requested == "" || s.legacyInit != "" {
+			s.replyError(req.ID, -32602, "invalid or repeated initialize")
+			return
+		}
+		if !slices.Contains(legacyVersions, requested) {
+			requested = legacyVersion
+		}
+		s.legacyInit = requested
+		s.reply(req.ID, map[string]any{"protocolVersion": requested, "capabilities": capabilities, "serverInfo": info}, nil)
+		return
+	}
+	if !modern && !s.legacyReady && req.Method != "ping" {
+		s.replyError(req.ID, -32600, "Complete initialize or supply modern MCP protocol metadata")
+		return
+	}
+	switch req.Method {
+	case "ping":
+		s.reply(req.ID, complete(modern, map[string]any{}), nil)
+	case "tools/list":
+		s.reply(req.ID, complete(modern, map[string]any{"tools": s.catalog.definitions()}), nil)
+	case "tools/call":
+		s.call(req.ID, key, params, modern)
+	default:
+		s.replyError(req.ID, -32601, "Method not found")
+	}
+}
+
+func complete(modern bool, result map[string]any) map[string]any {
+	if modern {
+		result["resultType"] = "complete"
+	}
+	return result
+}
+
+func (s *mcpSession) notification(req rpcRequest) {
+	switch req.Method {
+	case "notifications/initialized":
+		s.legacyReady = s.legacyInit != ""
+	case "notifications/cancelled":
+		var params struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(req.Params, &params) != nil {
+			return
+		}
+		if key, ok := requestKey(params.RequestID); ok {
+			s.pendingMu.Lock()
+			if call := s.pending[key]; call != nil {
+				call.cancelled = true
+				call.cancel()
+			}
+			s.pendingMu.Unlock()
+		}
+	}
+}
+
+func (s *mcpSession) call(id json.RawMessage, key string, params map[string]json.RawMessage, modern bool) {
+	var name string
+	var args map[string]json.RawMessage
+	if json.Unmarshal(params["name"], &name) != nil || !s.catalog.contains(name) {
+		s.replyError(id, -32602, "Unknown or missing tool name")
+		return
+	}
+	if raw := params["arguments"]; len(raw) > 0 && (raw[0] != '{' || json.Unmarshal(raw, &args) != nil) {
+		s.replyError(id, -32602, "arguments must be an object")
+		return
+	}
+	s.pendingMu.Lock()
+	if s.pending[key] != nil || len(s.pending) >= maxRunningCalls {
+		s.pendingMu.Unlock()
+		s.replyError(id, -32603, "Duplicate request ID or too many active calls")
+		return
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	call := &inFlightCall{cancel: cancel}
+	s.pending[key] = call
+	s.pendingMu.Unlock()
+	structured := modern || s.legacyInit == legacyVersion || s.legacyInit == "2025-06-18"
+
+	s.workers.Add(1)
+	go func() {
+		defer s.workers.Done()
+		defer cancel()
+		result := s.catalog.call(ctx, name, args)
+		s.pendingMu.Lock()
+		cancelled := call.cancelled
+		delete(s.pending, key)
+		s.pendingMu.Unlock()
+		if cancelled || s.ctx.Err() != nil {
+			return
+		}
+		serialized, err := json.Marshal(result)
+		if err != nil {
+			s.replyError(id, -32603, fmt.Sprintf("Encode result: %v", err))
+			return
+		}
+		reply := map[string]any{
+			"content": []map[string]string{{"type": "text", "text": string(serialized)}},
+			"isError": result.Error != "",
+		}
+		if structured {
+			reply["structuredContent"] = result
+		}
+		s.reply(id, complete(modern, reply), nil)
+	}()
+}
