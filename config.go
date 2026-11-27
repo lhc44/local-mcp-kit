@@ -43,6 +43,7 @@ type Tool struct {
 	Cwd         string               `json:"cwd,omitempty"`
 	Timeout     int                  `json:"timeoutSeconds,omitempty"`
 	Encoding    string               `json:"encoding,omitempty"`
+	Resources   []string             `json:"resources,omitempty"`
 }
 
 type Flow struct {
@@ -51,14 +52,22 @@ type Flow struct {
 	Inputs      map[string]Parameter `json:"inputs,omitempty"`
 	Steps       []Step               `json:"steps"`
 	Timeout     int                  `json:"timeoutSeconds,omitempty"`
+	Resources   []string             `json:"resources,omitempty"`
 }
 
 type Step struct {
 	ID        string                     `json:"id"`
+	Position  *StepPosition              `json:"position,omitempty"`
+	Loop      *Loop                      `json:"loop,omitempty"`
 	Tool      string                     `json:"tool,omitempty"`
 	Condition *Condition                 `json:"condition,omitempty"`
 	When      *Gate                      `json:"when,omitempty"`
 	With      map[string]json.RawMessage `json:"with,omitempty"`
+}
+
+type StepPosition struct {
+	X int `json:"x"`
+	Y int `json:"y"`
 }
 
 // An object in a step's with map is a reference; scalar values are literals.
@@ -206,7 +215,7 @@ func (cfg Config) validate() error {
 			return fmt.Errorf("workflow %s: %w", flow.Name, err)
 		}
 	}
-	return validateContexts(cfg.Prompts, cfg.Resources)
+	return cfg.validateContextLinks()
 }
 
 func validateEntry(name, description string, inputs map[string]Parameter, seen map[string]bool) error {
@@ -291,11 +300,14 @@ func (flow Flow) validate(tools map[string]Tool) error {
 		if !namePattern.MatchString(step.ID) || seen[step.ID] {
 			return fmt.Errorf("invalid or duplicate step ID %q", step.ID)
 		}
+		if p := step.Position; p != nil && (p.X < 0 || p.X > 10000 || p.Y < 0 || p.Y > 10000) {
+			return fmt.Errorf("step %s: canvas position must be between 0 and 10000", step.ID)
+		}
 		if step.When != nil && !conditions[step.When.Step] {
 			return fmt.Errorf("step %s: gate must point to a previous unguarded condition", step.ID)
 		}
 		if step.Condition != nil {
-			if step.Tool != "" || len(step.With) != 0 || step.When != nil {
+			if step.Tool != "" || len(step.With) != 0 || step.When != nil || step.Loop != nil {
 				return fmt.Errorf("step %s: a condition step cannot also launch a tool or have a gate", step.ID)
 			}
 			if err := step.Condition.validate(flow.Inputs, seen); err != nil {
@@ -308,7 +320,15 @@ func (flow Flow) validate(tools map[string]Tool) error {
 		if !ok {
 			return fmt.Errorf("step %s: unknown registered tool %q", step.ID, step.Tool)
 		}
+		if step.Loop != nil {
+			if err := step.Loop.validate(tool, step.With, flow.Inputs, seen); err != nil {
+				return fmt.Errorf("step %s loop: %w", step.ID, err)
+			}
+		}
 		for key := range tool.Inputs {
+			if step.Loop != nil && step.Loop.Input == key {
+				continue
+			}
 			if _, ok := step.With[key]; !ok {
 				return fmt.Errorf("step %s: missing mapping for %q", step.ID, key)
 			}

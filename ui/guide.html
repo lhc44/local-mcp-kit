@@ -10,15 +10,17 @@
   <main class="content guide">
     <header class="hero">
       <div><h1>Local MCP Kit 使用手册</h1><p>把你平时在 Windows 终端运行的程序注册成 MCP 工具。</p></div>
+      <a class="btn small" href="/">返回工作台</a>
     </header>
     <nav class="guide-nav" aria-label="手册目录">
       <a href="#first">快速开始</a><a href="#command">命令和路径</a><a href="#runtimes">Python 与 JAR</a>
-      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#mysql">MySQL 与判断</a><a href="#workspace">便携工作区</a><a href="#trouble">常见问题</a>
+      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#mysql">MySQL 与判断</a><a href="#loop">拖动与循环</a><a href="#context">模板与资源</a><a href="#workspace">便携工作区</a><a href="#trouble">常见问题</a>
     </nav>
     <section class="panel panel-pad form-stack" id="first">
       <h2>先注册一个固定命令</h2>
+      <p>双击 Windows EXE 打开桌面工作台。关窗口会收进托盘，点图标可恢复，右键选「退出」可结束工作台。</p>
       <ol>
-        <li>在工作台打开 <strong>工具库 → 添加工具</strong>。</li>
+        <li>在工作台打开 <strong>工具库 → 添加本地命令</strong>。</li>
         <li>工具名称填 <code>who_am_i</code>，说明填「显示当前 Windows 用户」，类型选「命令行程序」。</li>
         <li>可执行程序填 <code>whoami.exe</code>，命令行参数和 MCP 入参留空。</li>
         <li>点 <strong>检查启动配置</strong>，可以看到找到的程序、参数和工作目录。保存后点 <strong>试运行 → 执行</strong>，查看退出码和用户名。</li>
@@ -76,6 +78,26 @@ json
       </ol>
       <pre>SELECT total_cents FROM orders WHERE id = ?</pre>
       <p>上例需要一个整数入参 <code>order_id</code>，在 SQL 参数顺序中填 <code>order_id</code>。查询使用只读事务。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="loop">
+      <h2>拖动画布，逐项处理一批数据</h2>
+      <p>用节点左侧手柄拖到任意位置，保存工作流即可保留布局。节点编号和实线表示执行顺序，用上下箭头调顺序。虚线表示步骤的条件来源。</p>
+      <ol>
+        <li>把一个 JSON 数组作为循环的列表，例如 <code>["第一段", "第二段"]</code>。如果上一节点是 MySQL 查询，可选它的输出，列表路径填 <code>/rows</code>。</li>
+        <li>加入 <strong>循环 / 逐项执行</strong>，选一个带入参的工具，指定每项传给哪个参数。列表元素是对象时，可以用 <code>/id</code> 取得每项的 ID。</li>
+        <li>继续给其他工具入参选择数据来源。试运行后会看到按顺序排列的 JSON 结果，已解析的 JSON 输出可用 <code>/0/json</code> 读取第一项。</li>
+      </ol>
+      <p>每个循环最多处理 50 项。单项失败会显示项号并结束该工作流。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="context">
+      <h2>把提示模板和参考资料加到工具里</h2>
+      <ol>
+        <li>在工具或工作流卡片点 <strong>模板与资源</strong>。</li>
+        <li>添加提示模板，写明调用任务，用 <code>{{input.text}}</code> 等占位符定义参数。已选工具时可点 <strong>生成调用模板</strong> 自动填入参数名。</li>
+        <li>添加或勾选资源，例如字段字典、接口说明或 JSON 示例。保存关联。</li>
+      </ol>
+      <p>客户端选用 MCP 提示模板时收到任务说明、工具名和已关联的资源。客户端决定如何向模型展示这些消息以及是否发起工具调用。工具调用可独立执行，资源也可按 URI 单独读取。</p>
+      <p>同一份资源可供多个工具共用。在工具库中点 <strong>管理全部模板与资源</strong> 可维护共享条目。</p>
     </section>
     <section class="panel panel-pad form-stack" id="workspace">
       <h2>迁移工作区</h2>

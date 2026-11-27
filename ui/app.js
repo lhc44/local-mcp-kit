@@ -3,7 +3,7 @@
 const content = document.querySelector("#content");
 const dialog = document.querySelector("#dialog");
 const dialogContent = document.querySelector("#dialog-content");
-const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "资源与模板", stats: "调用统计", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
+const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "模板与资源", stats: "调用统计", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
 const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: "MySQL", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -191,18 +191,26 @@ function toolCard(entry, isFlow = false) {
   return node("article", "panel tool-card",
     node("span", "tag " + type, kindNames[type]),
     node("h2", "", entry.name), node("p", "", entry.description),
-    node("small", "caption", isFlow ? entry.steps.length + " 个步骤" : (Object.keys(entry.inputs || {}).length + " 个参数")),
+    node("small", "caption", [
+      isFlow ? entry.steps.length + " 个步骤" : Object.keys(entry.inputs || {}).length + " 个参数",
+      (state.config.prompts || []).filter(prompt => prompt.tool === entry.name).length,
+      (entry.resources || []).length,
+    ].map((value, i) => !i ? value : value ? value + (i === 1 ? " 个模板" : " 个资源") : "").filter(Boolean).join(" · ")),
     node("div", "actions",
       button(isFlow ? "打开编排" : "编辑", () => isFlow ? editFlow(entry) : entry.kind === "mysql" ? editQuery(entry) : editTool(entry), "small"),
       button("试运行", () => tryRun(state.config, entry), "small"),
+      button("模板与资源", () => editEntryContext(keyForEntry(isFlow), entry.name), "small"),
       button("移除", () => removeEntry(entry.name, isFlow), "small danger")));
 }
 
 async function removeEntry(name, isFlow) {
   if (!confirm("移除 " + name + "？")) return;
   const draft = copy(state.config);
-  const key = isFlow ? "flows" : "tools";
+  const key = keyForEntry(isFlow);
   draft[key] = draft[key].filter(item => item.name !== name);
+  for (const prompt of draft.prompts || []) {
+    if (prompt.tool === name) delete prompt.tool;
+  }
   try {
     await save(draft);
     render();
@@ -232,6 +240,7 @@ function renderTools() {
   const items = state.config.tools;
   const add = () => editTool(null);
   const head = heading("工具库", "将本地命令和数据库查询注册成 MCP 工具。",
+    button("管理全部模板与资源", () => openContextCatalog("tools")),
     items.length ? button("载入示例", loadSample) : null, button("添加 MySQL 查询", () => editQuery()), button("＋ 添加本地命令", add, "primary"));
   const failure = errorBox();
   failure.id = "sample-error";
@@ -300,7 +309,7 @@ function withEntry(key, entry, previous) {
   const config = copy(state.config);
   const list = config[key];
   const position = list.findIndex(item => item.name === previous);
-  if (position >= 0) list[position] = entry;
+  if (position >= 0) list[position] = { resources: list[position].resources, ...entry };
   else list.push(entry);
   return config;
 }
@@ -427,6 +436,8 @@ function localError(error) {
   if (text.includes("reference must point to a previous step")) return "引用只能指向排在当前步骤之前的步骤。\n" + text;
   if (text.includes("unknown registered tool")) return "此工具仍被工作流引用，或引用的工具已不存在。\n" + text;
   if (text.includes("missing mapping")) return "请为步骤的每个必填参数选择来源。\n" + text;
+  if (text.includes("loop items must be a JSON array")) return "请给循环提供一个有效的 JSON 数组。\n" + text;
+  if (text.includes("unknown or duplicate attached resource")) return "资源仍被工具或工作流使用。请解除关联后再移除。\n" + text;
   return text;
 }
 
@@ -500,6 +511,7 @@ function renderFlows() {
   const flows = state.config.flows;
   const create = () => editFlow(null);
   const head = heading("可视化编排", "把多个本机工具连成一个可调用的 MCP 工作流。",
+    button("管理全部模板与资源", () => openContextCatalog("flows")),
     flows.length ? button("载入示例", loadSample) : null, button("＋ 新建工作流", create, "primary"));
   const failure = errorBox();
   failure.id = "sample-error";
@@ -536,7 +548,7 @@ function renderFlowEditor() {
   const canvas = node("div", "canvas");
   canvas.setAttribute("aria-label", "工作流步骤");
   const inspector = node("section", "panel panel-pad form-stack");
-  let grabbed = null;
+
 
   function update() {
     flow.name = name.value.trim();
@@ -572,48 +584,113 @@ function renderFlowEditor() {
   }
 
   function drawCanvas() {
-    const start = node("div", "start-node", "工作流输入");
-    const end = node("div", "end-node", "返回最后一步的结果");
-    const connector = () => {
-      const el = node("div", "connector");
-      el.setAttribute("aria-hidden", "true");
+    const surface = node("div", "canvas-surface");
+    const svg = (kind, attributes = {}) => {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", kind);
+      for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
       return el;
     };
-    canvas.replaceChildren(start);
+    const wires = svg("svg", { "class": "canvas-wires", "aria-hidden": "true" });
+    const marker = svg("marker", { id: "canvas-arrow", markerWidth: 8, markerHeight: 8,
+      refX: 7, refY: 4, orient: "auto", markerUnits: "userSpaceOnUse" });
+    marker.append(svg("path", { d: "M 0 0 L 8 4 L 0 8 z", fill: "#67907c" }));
+    const defs = svg("defs");
+    defs.append(marker);
+    wires.append(defs);
+    const edges = svg("g");
+    wires.append(edges);
+    const start = node("div", "start-node canvas-terminal", "输入");
+    const end = node("div", "end-node canvas-terminal", "返回结果");
+    const cards = [];
+    surface.append(wires, start, end);
+    const offset = (element, x, y) => {
+      element.style.left = x + "px";
+      element.style.top = y + "px";
+    };
+    offset(start, 32, 22);
+    offset(end, 32, 122 + flow.steps.length * 104);
+    const positions = flow.steps.map((step, index) => ({ ...(step.position || { x: 32, y: 82 + index * 104 }) }));
+    const port = (el, side) => [el.offsetLeft + el.offsetWidth / 2, el.offsetTop + (side === "out" ? el.offsetHeight : 0)];
+    function drawWires() {
+      const nodes = [start, ...cards, end];
+      edges.replaceChildren();
+      for (let i = 1; i < nodes.length; i++) {
+        const [x1, y1] = port(nodes[i - 1], "out");
+        const [x2, y2] = port(nodes[i], "in");
+        const curve = Math.max(28, Math.abs(y2 - y1) * .45);
+        edges.append(svg("path", { class: "sequence-wire", "marker-end": "url(#canvas-arrow)",
+          d: `M ${x1} ${y1} C ${x1} ${y1 + curve}, ${x2} ${y2 - curve}, ${x2} ${y2}` }));
+      }
+      flow.steps.forEach((step, index) => {
+        const source = flow.steps.findIndex(item => item.id === step.when?.step);
+        if (source === -1) return;
+        const a = cards[source], b = cards[index];
+        const x1 = a.offsetLeft + a.offsetWidth, y1 = a.offsetTop + a.offsetHeight / 2;
+        const x2 = b.offsetLeft + b.offsetWidth, y2 = b.offsetTop + b.offsetHeight / 2;
+        const bend = Math.max(x1, x2) + 50;
+        edges.append(svg("path", { class: "gate-wire", d: `M ${x1} ${y1} C ${bend} ${y1}, ${bend} ${y2}, ${x2} ${y2}` }));
+      });
+    }
+    function sizeSurface() {
+      surface.style.width = Math.max(canvas.clientWidth, ...positions.map(p => p.x + 310)) + "px";
+      surface.style.height = Math.max(390, end.offsetTop + 65, ...positions.map(p => p.y + 115)) + "px";
+    }
+    let activeDrag = null;
     flow.steps.forEach((step, index) => {
       const handle = node("span", "drag-handle", "⠿");
-      handle.title = "拖动排序";
-      handle.draggable = true;
-      handle.addEventListener("dragstart", ev => {
-        grabbed = index;
-        ev.dataTransfer.effectAllowed = "move";
-        ev.dataTransfer.setData("text/plain", String(index));
-      });
-      handle.addEventListener("dragend", () => { grabbed = null; });
+      handle.title = "拖动节点位置";
+      handle.setAttribute("aria-hidden", "true");
       const title = button("", () => choose(index));
       title.className = "step-select";
       title.setAttribute("aria-pressed", String(index === editor.selected));
-      title.append(node("strong", "", step.condition ? (step.condition.assert ? "断言" : "判断") : step.tool),
-        node("small", "", step.id + (step.when ? " · 有执行条件" : "")));
+      title.append(node("strong", "", step.condition ? (step.condition.assert ? "断言" : "判断") : step.loop ? "循环 · " + (step.tool || "选择工具") : step.tool),
+        node("small", "", (index + 1) + " · " + step.id + (step.when ? " · 条件执行" : "")));
       const up = button("↑", () => reorder(index, index - 1), "small", "上移 " + step.id);
       const down = button("↓", () => reorder(index, index + 1), "small", "下移 " + step.id);
       up.disabled = index === 0;
       down.disabled = index === flow.steps.length - 1;
-      const row = node("div", "step-node" + (index === editor.selected ? " selected" : ""), handle, title, up, down);
-      row.addEventListener("dragover", ev => {
-        if (grabbed !== null) { ev.preventDefault(); row.classList.add("drop"); }
-      });
-      row.addEventListener("dragleave", () => row.classList.remove("drop"));
-      row.addEventListener("drop", ev => {
+      const row = node("div", "step-node" + (index === editor.selected ? " selected" : "") +
+        (step.condition ? " condition-node" : step.loop ? " loop-node" : ""), handle, title, up, down);
+      const position = positions[index];
+      offset(row, position.x, position.y);
+      cards.push(row);
+      surface.append(row);
+      handle.addEventListener("pointerdown", ev => {
+        if (ev.button !== 0 || activeDrag) return;
         ev.preventDefault();
-        row.classList.remove("drop");
-        const from = grabbed;
-        grabbed = null;
-        if (from !== null) reorder(from, index);
+        handle.setPointerCapture(ev.pointerId);
+        activeDrag = { id: ev.pointerId, x: ev.clientX + canvas.scrollLeft - position.x,
+          y: ev.clientY + canvas.scrollTop - position.y };
+        editor.selected = index;
+        cards.forEach((card, i) => {
+          card.classList.toggle("selected", i === index);
+          card.querySelector(".step-select").setAttribute("aria-pressed", String(i === index));
+        });
+        row.classList.add("moving");
+        refreshInspector();
       });
-      canvas.append(connector(), row);
+      handle.addEventListener("pointermove", ev => {
+        if (activeDrag?.id !== ev.pointerId || !handle.hasPointerCapture(ev.pointerId)) return;
+        const x = Math.min(10000, Math.max(0, Math.round(ev.clientX + canvas.scrollLeft - activeDrag.x)));
+        const y = Math.min(10000, Math.max(0, Math.round(ev.clientY + canvas.scrollTop - activeDrag.y)));
+        if (position.x === x && position.y === y) return;
+        Object.assign(position, { x, y });
+        offset(row, x, y);
+        step.position = { x, y };
+        mark();
+        sizeSurface();
+        drawWires();
+      });
+      handle.addEventListener("lostpointercapture", () => {
+        activeDrag = null;
+        row.classList.remove("moving");
+      });
     });
-    canvas.append(connector(), end);
+    const { scrollLeft, scrollTop } = canvas;
+    canvas.replaceChildren(surface);
+    sizeSurface();
+    drawWires();
+    canvas.scrollTo(scrollLeft, scrollTop);
   }
 
   function drawInspector() {
@@ -648,9 +725,10 @@ function renderFlowEditor() {
       settings = conditionFields(flow, editor.selected, step, mark, () => { drawCanvas(); drawInspector(); });
     } else {
       step.with ||= {};
-      const bindings = Object.entries(tool?.inputs || {}).map(([key, param]) =>
+      const bindings = Object.entries(tool?.inputs || {}).filter(([key]) => key !== step.loop?.input).map(([key, param]) =>
         bindingEditor(flow, editor.selected, step, key, param, mark));
       settings = node("div", "form-stack", node("p", "", tool?.description),
+        step.loop && loopFields(flow, editor.selected, step, tool, mark, () => { drawCanvas(); drawInspector(); }),
         gateFields(flow, editor.selected, step, () => { mark(); drawCanvas(); }),
         node("h3", "", "参数绑定"), ...(bindings.length ? bindings : [node("p", "", "这个工具没有必填参数。")]));
     }
@@ -665,15 +743,29 @@ function renderFlowEditor() {
       field("步骤 ID", stepName), renameError, settings);
   }
 
-  const picker = select([["", "选择工具或判断步骤"], ...toolOptions, [":condition", "判断 / 断言"]], "");
-  picker.setAttribute("aria-label", "选择工具或判断步骤");
+  const loopTool = state.config.tools.find(tool => Object.keys(tool.inputs || {}).length);
+  const picker = select([["", "选择步骤类型"], ...toolOptions, [":condition", "判断 / 断言"],
+    [":loop", "循环 / 逐项执行"]], "");
+  picker.setAttribute("aria-label", "选择步骤类型");
   const add = button("＋ 加入步骤", () => {
     if (!picker.value) return;
+    if (flow.steps.length >= 32) {
+      showError(errors, "一个工作流最多支持 32 个步骤。");
+      return;
+    }
+    if (picker.value === ":loop" && !loopTool) {
+      showError(errors, "请先注册至少一个带入参的工具，再添加循环。");
+      return;
+    }
     let number = 1;
     while (flow.steps.some(step => step.id === "step_" + number)) number++;
     const id = "step_" + number;
-    flow.steps.push(picker.value === ":condition" ?
-      { id, condition: { type: "number", op: "eq" } } : { id, tool: picker.value, with: {} });
+    const step = { id, tool: picker.value, with: {} };
+    if (picker.value === ":loop") {
+      step.tool = loopTool.name;
+      step.loop = { input: Object.keys(loopTool.inputs)[0], items: [] };
+    }
+    flow.steps.push(picker.value === ":condition" ? { id, condition: { type: "number", op: "eq" } } : step);
     mark();
     choose(flow.steps.length - 1);
   });
@@ -710,15 +802,91 @@ function renderFlowEditor() {
     node("div", "grid-three", field("工作流名称", name), field("工作流说明", description), field("总超时秒数", timeout)),
     node("details", "", node("summary", "", "工作流输入参数"), node("div", "form-stack", params.element)));
   metadata.querySelector("details").open = Boolean(Object.keys(flow.inputs || {}).length);
+  const arrange = button("自动排列", () => {
+    flow.steps.forEach(step => delete step.position);
+    mark();
+    drawCanvas();
+    canvas.scrollTo(0, 0);
+  }, "small");
   content.replaceChildren(
-    heading(editor.before || "新建工作流", "按顺序执行。点击步骤设置参数，拖动或用箭头调整顺序。",
+    heading(editor.before || "新建工作流", "拖动节点手柄布局。按节点编号执行，用箭头调整顺序。",
       button("返回列表", () => page("flows")), run, saveFlow),
     metadata, errors,
     node("div", "editor-split", node("section", "panel panel-pad",
-      node("div", "panel-head", node("h2", "", "流程画布")), canvas,
+      node("div", "panel-head", node("h2", "", "流程画布"), arrange), canvas,
       node("div", "grid-two flow-add", picker, add)), inspector));
   drawCanvas();
   drawInspector();
+}
+
+function loopFields(flow, index, step, tool, mark, refresh) {
+  const loop = step.loop;
+  const choices = state.config.tools.filter(entry => Object.keys(entry.inputs || {}).length).map(entry => [entry.name, entry.name]);
+  const target = select(choices, step.tool);
+  target.addEventListener("change", () => {
+    step.tool = target.value;
+    step.with = {};
+    loop.input = Object.keys(state.config.tools.find(entry => entry.name === target.value).inputs)[0];
+    mark();
+    refresh();
+  });
+  const parameter = select(Object.entries(tool?.inputs || {}).map(([key, value]) => [key, key + " · " + valueTypes[value.type]]), loop.input);
+  parameter.addEventListener("change", () => {
+    loop.input = parameter.value;
+    delete step.with[loop.input];
+    mark();
+    refresh();
+  });
+  const pointer = input(loop.itemPointer, "如 /id");
+  onChange(pointer, () => { loop.itemPointer = pointer.value; mark(); });
+  const source = select([["literal", "固定 JSON 数组"], ["output", "前序步骤的 JSON 数组"], ["input", "工作流输入（JSON 文本）"]],
+    loop.items?.step ? "output" : loop.items?.input ? "input" : "literal");
+  const fields = node("div", "form-stack");
+  function drawSource() {
+    if (source.value === "literal") {
+      const list = textarea(Array.isArray(loop.items) ? pretty(loop.items) : "", '["甲", "乙"]', 4, "code");
+      const error = errorBox();
+      onChange(list, () => {
+        try {
+          const values = json(list.value);
+          if (!Array.isArray(values)) throw new Error("请填写 JSON 数组。");
+          loop.items = values;
+          showError(error);
+        } catch (err) {
+          loop.items = null;
+          showError(error, err);
+        }
+        mark();
+      });
+      fields.replaceChildren(field("列表内容", list), error);
+    } else if (source.value === "input") {
+      const targets = Object.entries(flow.inputs || {}).filter(([, value]) => value.type === "string").map(([key]) => [key, key]);
+      const name = select([["", "选择文本入参"], ...targets], loop.items?.input || "");
+      onChange(name, () => { loop.items = name.value ? { input: name.value } : null; mark(); }, "change");
+      fields.replaceChildren(field("工作流输入", name));
+    } else {
+      const sources = flow.steps.slice(0, index).map(item => [item.id, item.id]);
+      if (loop.items?.step && !sources.some(([id]) => id === loop.items.step)) {
+        sources.push([loop.items.step, loop.items.step + "（请重新绑定）"]);
+      }
+      const from = select([["", "选择前序步骤"], ...sources], loop.items?.step || "");
+      const path = input(loop.items?.pointer ?? (loop.items?.field !== undefined ?
+        "/" + loop.items.field.replaceAll("~", "~0").replaceAll("/", "~1") : ""), "如 /rows，整份 JSON 是数组时留空");
+      const apply = () => {
+        loop.items = from.value ? { step: from.value, output: "json", pointer: path.value } : null;
+        mark();
+      };
+      onChange(from, apply, "change");
+      onChange(path, apply);
+      fields.replaceChildren(field("输出来自", from), field("列表路径", path));
+    }
+  }
+  source.addEventListener("change", () => { loop.items = source.value === "literal" ? [] : null; mark(); drawSource(); });
+  drawSource();
+  return node("div", "binding", node("h3", "", "循环设置"),
+    field("每项执行的工具", target), field("每项传给参数", parameter),
+    field("从每项取字段", pointer, "每项是文本或数字时留空。每项是对象时可填 /id 等 JSON Pointer。"),
+    field("列表来源", source), fields, node("small", "subtle", "依次执行，最多 50 项。结果按顺序返回为 JSON 数组。"));
 }
 
 function bindingEditor(flow, index, step, key, param, mark) {
@@ -886,6 +1054,66 @@ const contextTypes = {
   },
 };
 
+function keyForEntry(isFlow) {
+  return isFlow ? "flows" : "tools";
+}
+
+function openContextCatalog(from) {
+  state.contextBack = from;
+  page("context");
+}
+
+function editEntryContext(key, name) {
+  const entry = state.config[key].find(item => item.name === name);
+  const owner = { key, name };
+  openDialog(name + " · 模板与资源", () => {
+    const error = errorBox();
+    const prompts = (state.config.prompts || []).filter(item => !item.tool || item.tool === name);
+    const resources = state.config.resources || [];
+    function checkItems(items, isChecked, kind) {
+      return items.map(item => {
+        const check = input("", "", "checkbox");
+        check.checked = isChecked(item.name);
+        const line = node("div", "context-row", node("label", "actions", check, item.name),
+          button("编辑", () => editContext(kind, item, owner), "small", "编辑 " + item.name));
+        return { name: item.name, check, line };
+      });
+    }
+    const promptRows = checkItems(prompts, id => prompts.some(item => item.name === id && item.tool === name), "prompts");
+    const resourceRows = checkItems(resources, id => (entry.resources || []).includes(id), "resources");
+    const saveLinks = button("保存关联", async () => {
+      saveLinks.disabled = true;
+      try {
+        const config = copy(state.config);
+        const selected = config[key].find(item => item.name === name);
+        selected.resources = resourceRows.filter(row => row.check.checked).map(row => row.name);
+        const promptLinks = new Set(promptRows.filter(row => row.check.checked).map(row => row.name));
+        for (const prompt of config.prompts || []) {
+          if (promptLinks.has(prompt.name)) prompt.tool = name;
+          else if (prompt.tool === name) delete prompt.tool;
+        }
+        await save(config);
+        dialog.close();
+        render();
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        saveLinks.disabled = false;
+      }
+    }, "primary");
+    return node("div", "form-stack",
+      node("section", "form-stack", node("div", "panel-head", node("h3", "", "提示模板"),
+        button("＋ 新建模板", () => editContext("prompts", null, owner), "small")),
+        node("p", "", "客户端选用已关联的模板时，会收到此工具名和下方勾选的资源。"),
+        ...promptRows.map(row => row.line)),
+      node("section", "form-stack", node("div", "panel-head", node("h3", "", "资源"),
+        button("＋ 新建资源", () => editContext("resources", null, owner), "small")),
+        node("p", "", "资源适合放接口说明、字段定义、示例等资料，可供多个工具共用。"),
+        ...resourceRows.map(row => row.line)),
+      error, node("div", "dialog-footer", button("取消", () => dialog.close()), saveLinks));
+  });
+}
+
 function renderContext() {
   const sections = Object.entries(contextTypes).map(([key, info]) => {
     const entries = state.config[key] || [];
@@ -895,13 +1123,15 @@ function renderContext() {
       node("p", "", info.description),
       entries.length ? node("div", "cards", ...entries.map(entry => node("article", "panel tool-card",
         node("h3", "", entry.name), node("p", "", entry.description),
-        node("code", "subtle", key === "resources" ? "local-mcp-kit://resource/" + entry.name : "/local_mcp_kit:" + entry.name),
+        node("code", "subtle", key === "resources" ? "local-mcp-kit://resource/" + entry.name :
+          entry.name + (entry.tool ? " → " + entry.tool : "")),
         node("div", "actions",
           button("编辑", () => editContext(key, entry), "small"),
           button("移除", () => deleteContext(key, entry), "small danger"))))) :
         node("p", "notice", "还没有" + info.label + "。"));
   });
-  content.replaceChildren(heading("资源与模板", "管理可共享的上下文和斜杠提示入口。"), ...sections);
+  content.replaceChildren(heading("模板与资源", "管理可共享的资料和提示模板。",
+    button("返回", () => page(state.contextBack || "tools"))), ...sections);
 }
 
 function applyNameChange(config, key, previous, entry) {
@@ -925,11 +1155,12 @@ async function deleteContext(key, item) {
   }
 }
 
-function editContext(key, original) {
+function editContext(key, original, owner) {
   const info = contextTypes[key];
   const resource = key === "resources";
   openDialog((original ? "编辑" : "添加") + info.label, () => {
     const name = input(original?.name, info.name);
+    name.readOnly = Boolean(original);
     const description = input(original?.description, "简要描述用途");
     const mimeOptions = [["text/plain", "纯文本"], ["text/markdown", "Markdown"], ["application/json", "JSON"]];
     if (original?.mimeType && !mimeOptions.some(([value]) => value === original.mimeType)) {
@@ -939,6 +1170,7 @@ function editContext(key, original) {
     const text = textarea((resource ? original?.text : original?.template) || "", info.help, 8, "code");
     const error = errorBox();
     const actions = node("div", "actions");
+    let target;
     if (resource) {
       const file = input("", "", "file");
       file.hidden = true;
@@ -962,7 +1194,7 @@ function editContext(key, original) {
       actions.append(button("从 UTF-8 文件载入", () => file.click(), "small"), file);
     } else {
       const tools = [...state.config.tools, ...state.config.flows];
-      const target = select([["", "选择工具或工作流"], ...tools.map(tool => [tool.name, tool.name])], "");
+      target = select([["", "独立模板"], ...tools.map(tool => [tool.name, tool.name])], original?.tool ?? (owner?.name || ""));
       target.setAttribute("aria-label", "绑定的工具");
       const fill = button("生成调用模板", () => {
         const item = tools.find(tool => tool.name === target.value);
@@ -971,11 +1203,10 @@ function editContext(key, original) {
         if (!name.value) name.value = item.name;
         if (!description.value) description.value = item.description;
         const parameters = Object.keys(item.inputs || {}).map(arg => arg + " = {{input." + arg + "}}");
-        text.value = "使用 MCP 工具 " + item.name + " 完成此请求，并返回工具结果。" +
+        text.value = "请调用关联的工具完成此请求，并返回工具结果。" +
           (parameters.length ? "\n\n传给工具的参数：\n" + parameters.join("\n") : "");
       }, "small");
-      const pick = node("div", "grid-two", target, fill);
-      if (tools.length) actions.append(pick);
+      if (tools.length) actions.append(node("div", "grid-two", field("关联工具或工作流", target), fill));
     }
     const apply = button("保存" + info.label, async () => {
       apply.disabled = true;
@@ -989,12 +1220,19 @@ function editContext(key, original) {
           entry.text = text.value;
         } else {
           entry.template = text.value;
+          if (target.value) entry.tool = target.value;
           entry.inputs = Object.fromEntries([...text.value.matchAll(/\{\{input\.([a-z][a-z0-9_-]{0,63})\}\}/g)]
             .map(match => [match[1], (original?.inputs || {})[match[1]] || ""]));
         }
-        await save(applyNameChange(copy(state.config), key, original?.name, entry));
+        const config = applyNameChange(copy(state.config), key, original?.name, entry);
+        if (owner && resource && !original) {
+          const tool = config[owner.key].find(item => item.name === owner.name);
+          tool.resources = [...(tool.resources || []), entry.name];
+        }
+        await save(config);
         dialog.close();
-        renderContext();
+        render();
+        if (owner) editEntryContext(owner.key, owner.name);
       } catch (err) {
         showError(error, localError(err));
       } finally {
@@ -1004,7 +1242,8 @@ function editContext(key, original) {
     return node("div", "form-stack", node("div", "grid-two", field("名称", name), field("说明", description)),
       resource && field("内容类型", mime), actions,
       field(resource ? "资源内容" : "模板正文", text, info.help), error,
-      node("div", "dialog-footer", button("取消", () => dialog.close()), apply));
+      node("div", "dialog-footer", button(owner ? "返回关联" : "取消",
+        () => owner ? editEntryContext(owner.key, owner.name) : dialog.close()), apply));
   });
 }
 
@@ -1226,7 +1465,7 @@ function editQuery(original, connectionName) {
 }
 
 function stepReferences(step) {
-  return [...Object.values(step.with || {}), step.condition?.left, step.condition?.right, step.when];
+  return [...Object.values(step.with || {}), step.condition?.left, step.condition?.right, step.when, step.loop?.items];
 }
 
 function conditionFields(flow, index, step, mark, refresh) {

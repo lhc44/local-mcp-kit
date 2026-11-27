@@ -12,11 +12,13 @@ import (
 
 const maxContextEntries = 100
 const maxContextText = 64 << 10
+const maxAttachedResources = 8
 
 type Prompt struct {
 	Name        string            `json:"name"`
 	Description string            `json:"description"`
 	Template    string            `json:"template"`
+	Tool        string            `json:"tool,omitempty"`
 	Inputs      map[string]string `json:"inputs,omitempty"`
 }
 
@@ -72,6 +74,55 @@ func validateContexts(prompts []Prompt, resources []Resource) error {
 		}
 		if mediaType == "application/json" && !json.Valid([]byte(resource.Text)) {
 			return fmt.Errorf("resource %s: content is not valid JSON", resource.Name)
+		}
+	}
+	return nil
+}
+
+func (cfg Config) validateContextLinks() error {
+	if err := validateContexts(cfg.Prompts, cfg.Resources); err != nil {
+		return err
+	}
+	known := make(map[string]bool, len(cfg.Resources))
+	for _, resource := range cfg.Resources {
+		known[resource.Name] = true
+	}
+	entries := make(map[string][]string, len(cfg.Tools)+len(cfg.Flows))
+	for _, tool := range cfg.Tools {
+		entries[tool.Name] = tool.Resources
+	}
+	for _, flow := range cfg.Flows {
+		entries[flow.Name] = flow.Resources
+	}
+	for name, names := range entries {
+		if len(names) > maxAttachedResources {
+			return fmt.Errorf("%s: at most %d attached resources are supported", name, maxAttachedResources)
+		}
+		seen := make(map[string]bool)
+		for _, resource := range names {
+			if !known[resource] || seen[resource] {
+				return fmt.Errorf("%s: unknown or duplicate attached resource %q", name, resource)
+			}
+			seen[resource] = true
+		}
+	}
+	for _, prompt := range cfg.Prompts {
+		if _, ok := entries[prompt.Tool]; prompt.Tool != "" && !ok {
+			return fmt.Errorf("prompt %s references unknown tool or workflow %q", prompt.Name, prompt.Tool)
+		}
+	}
+	return nil
+}
+
+func (cfg Config) attachedResources(name string) []string {
+	for _, tool := range cfg.Tools {
+		if tool.Name == name {
+			return tool.Resources
+		}
+	}
+	for _, flow := range cfg.Flows {
+		if flow.Name == name {
+			return flow.Resources
 		}
 	}
 	return nil
@@ -145,9 +196,27 @@ func promptResult(cfg Config, params map[string]json.RawMessage) (map[string]any
 		return nil, errors.New("Rendered prompt exceeds 64 KiB")
 	}
 	text.WriteString(prompt.Template[previous:])
-	return map[string]any{"description": prompt.Description, "messages": []map[string]any{{
+	if prompt.Tool != "" {
+		fmt.Fprintf(&text, "\n\nMCP 工具 / MCP tool: %s", prompt.Tool)
+	}
+	messages := []map[string]any{{
 		"role": "user", "content": map[string]string{"type": "text", "text": text.String()},
-	}}}, nil
+	}}
+	for _, name := range cfg.attachedResources(prompt.Tool) {
+		for _, resource := range cfg.Resources {
+			if resource.Name == name {
+				messages = append(messages, map[string]any{"role": "user", "content": map[string]any{
+					"type": "resource", "resource": resource.content(),
+				}})
+				break
+			}
+		}
+	}
+	return map[string]any{"description": prompt.Description, "messages": messages}, nil
+}
+
+func (r Resource) content() map[string]string {
+	return map[string]string{"uri": r.uri(), "mimeType": r.MIMEType, "text": r.Text}
 }
 
 func resourceResult(cfg Config, params map[string]json.RawMessage) (map[string]any, *rpcError) {
@@ -157,9 +226,7 @@ func resourceResult(cfg Config, params map[string]json.RawMessage) (map[string]a
 	}
 	for _, r := range cfg.Resources {
 		if r.uri() == uri {
-			return map[string]any{"contents": []map[string]string{{
-				"uri": uri, "mimeType": r.MIMEType, "text": r.Text,
-			}}}, nil
+			return map[string]any{"contents": []map[string]string{r.content()}}, nil
 		}
 	}
 	return nil, &rpcError{Code: -32602, Message: "Resource not found", Data: map[string]string{"uri": uri}}

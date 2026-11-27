@@ -1,0 +1,76 @@
+"""Exercise the GUI-subsystem Windows binary through real Win32 messages."""
+
+import ctypes
+from ctypes import wintypes
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+
+exe = Path(sys.argv[1]).resolve()
+header = exe.read_bytes()
+pe_offset = struct.unpack_from("<I", header, 0x3C)[0]
+assert struct.unpack_from("<H", header, pe_offset + 24 + 68)[0] == 2, "Windows GUI subsystem"
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+user32.FindWindowW.restype = wintypes.HWND
+user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.GetPropW.argtypes = (wintypes.HWND, wintypes.LPCWSTR)
+user32.GetPropW.restype = wintypes.HANDLE
+user32.GetShellWindow.restype = wintypes.HWND
+user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+user32.PostMessageW.restype = wintypes.BOOL
+
+
+def eventually(action, description, seconds=35):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = action()
+        if value:
+            return value
+        time.sleep(0.15)
+    raise AssertionError(description)
+
+
+with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
+    env = dict(os.environ, LOCAL_MCP_KIT_CONFIG=str(Path(temp) / "catalog.json"))
+    process = subprocess.Popen([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    try:
+        def workbench():
+            assert process.poll() is None, "desktop process exited during startup"
+            return user32.FindWindowW("LocalMCPKit.Workbench", "Local MCP Kit")
+
+        window = eventually(workbench, "native workbench window was not created")
+        eventually(lambda: user32.GetPropW(window, "LocalMCPKit.WebViewReady"),
+                   "WebView2 did not navigate to the workbench")
+        assert user32.IsWindowVisible(window), "native workbench is hidden"
+        url = process.stdout.readline().decode().strip().split("#", 1)[0]
+        with urllib.request.urlopen(url, timeout=5) as response:
+            assert b"Local MCP Kit" in response.read()
+
+        if user32.GetPropW(window, "LocalMCPKit.TrayReady"):
+            assert user32.PostMessageW(window, 0x0010, 0, 0)
+            eventually(lambda: not user32.IsWindowVisible(window), "close did not hide to tray", 5)
+            assert process.poll() is None, "closing the window stopped the tray process"
+            assert user32.PostMessageW(window, 0x8001, 1, 0x0202)
+            eventually(lambda: user32.IsWindowVisible(window), "tray click did not restore the window", 5)
+        else:
+            assert not user32.GetShellWindow(), "shell is available but tray registration failed"
+            print("Windows shell is unavailable in this runner session. Native window and exit will be tested.")
+
+        assert user32.PostMessageW(window, 0x0111, 101, 0)  # Tray menu's Exit command
+        assert process.wait(timeout=10) == 0
+        print("Windows GUI executable, WebView2 workbench and desktop exit passed.")
+    finally:
+        if process.poll() is None:
+            process.kill()
+        _, diagnostic = process.communicate(timeout=10)
+        if diagnostic:
+            print(diagnostic.decode(errors="replace"), file=sys.stderr)

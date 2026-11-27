@@ -50,12 +50,13 @@ type dashboardConfig struct {
 func launchDashboard(ctx context.Context, path string, args []string, out, stderr io.Writer) error {
 	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	noOpen := flags.Bool("no-open", false, "print the dashboard URL without opening the browser")
+	noOpen := flags.Bool("no-open", false, "print the dashboard URL without opening a window")
+	browser := flags.Bool("browser", false, "open the dashboard in your default browser")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 {
-		return errors.New("usage: ui [--no-open]")
+	if flags.NArg() != 0 || (*noOpen && *browser) {
+		return errors.New("usage: ui [--no-open | --browser]")
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -78,19 +79,35 @@ func launchDashboard(ctx context.Context, path string, args []string, out, stder
 		Handler: d.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	uiCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer server.Close()
+	stop := context.AfterFunc(uiCtx, func() { _ = server.Close() })
 	defer stop()
+	served := make(chan error, 1)
+	go func() {
+		err := server.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		served <- err
+		cancel()
+	}()
 	url := d.origin + "/#key=" + d.token
 	fmt.Fprintln(out, url)
 	if !*noOpen {
+		if runtime.GOOS == "windows" && !*browser {
+			if err := openDesktop(uiCtx, url, stderr); err != nil {
+				return err
+			}
+			cancel()
+			return <-served
+		}
 		if err := openDashboardBrowser(url, stderr); err != nil {
 			fmt.Fprintln(stderr, "Open the dashboard URL above:", err)
 		}
 	}
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return <-served
 }
 
 func openDashboardBrowser(url string, stderr io.Writer) error {
@@ -104,6 +121,7 @@ func openDashboardBrowser(url string, stderr io.Writer) error {
 		command = exec.Command("xdg-open", url)
 	}
 	command.Stderr = stderr
+	configureProcess(command)
 	if err := command.Start(); err != nil {
 		return err
 	}

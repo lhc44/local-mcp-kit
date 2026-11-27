@@ -47,9 +47,17 @@ jobs:
           javac -encoding UTF-8 -d dist examples/WordCount.java
           jar --create --file dist/word-count.jar --main-class WordCount -C dist WordCount.class
           exe=dist/local-mcp-kit
-          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
-          CGO_ENABLED=0 go build -trimpath -o "$exe" .
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            exe="$exe.exe"
+            CGO_ENABLED=0 go build -trimpath -ldflags='-H=windowsgui' -o "$exe" .
+          else
+            CGO_ENABLED=0 go build -trimpath -o "$exe" .
+          fi
           python tests/smoke.py "$exe" dist/word-count.jar
+
+      - name: Test desktop window and tray lifecycle
+        if: runner.os == 'Windows'
+        run: python tests/desktop_smoke.py dist/local-mcp-kit.exe
 
       - name: Test MySQL queries and flow conditions
         if: runner.os == 'Linux'
@@ -109,14 +117,14 @@ jobs:
             exit 0
           fi
           mkdir -p dist
-          GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/local-mcp-kit-windows-x64.exe .
-          GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dist/local-mcp-kit-windows-arm64.exe .
+          GOARCH=amd64 go build -trimpath -ldflags='-H=windowsgui -s -w' -o dist/local-mcp-kit-windows-x64.exe .
+          GOARCH=arm64 go build -trimpath -ldflags='-H=windowsgui -s -w' -o dist/local-mcp-kit-windows-arm64.exe .
           (cd dist && sha256sum *.exe > SHA256SUMS.txt)
           {
             cat THIRD-PARTY-NOTICES.txt
             printf '\n--- Go runtime and standard library ---\n'
             cat "$(go env GOROOT)/LICENSE"
-            for module in github.com/go-sql-driver/mysql filippo.io/edwards25519 golang.org/x/sys golang.org/x/text; do
+            for module in github.com/go-sql-driver/mysql filippo.io/edwards25519 golang.org/x/sys golang.org/x/text github.com/wailsapp/go-webview2; do
               printf '\n--- %s ---\n' "$module"
               dir="$(go list -m -f '{{.Dir}}' "$module")"
               cat "$dir/LICENSE"

@@ -25,11 +25,12 @@ const help = `Local MCP Kit — combine local programs into one stdio MCP server
 
 Usage: local-mcp-kit [--config FILE] COMMAND
 
-  ui [--no-open]                       Open the local dashboard
+  ui [--no-open | --browser]           Open the local dashboard
   init                                 Create an empty catalog
   workspace create [DIR]               Copy the catalog into a portable workspace
   add NAME [OPTIONS] -- TARGET [ARGS]   Register an executable, .py or .jar
-  flow add FILE [--replace]             Register a sequential workflow JSON
+  flow add FILE [--replace]             Register a workflow JSON
+  catalog export | apply FILE|-        Export or replace the complete catalog
   list                                 List registered tools and workflows
   remove NAME                          Remove an entry
   check                                Validate config and find executables
@@ -45,6 +46,9 @@ is local-mcp-kit/config.json in the OS user configuration directory.
 `
 
 func main() {
+	if len(os.Args) > 1 {
+		attachCLIConsole()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	err := runCLI(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
@@ -53,6 +57,9 @@ func main() {
 	}
 	if !errors.Is(err, errReported) {
 		fmt.Fprintln(os.Stderr, err)
+		if len(os.Args) == 1 {
+			showDesktopError(err)
+		}
 	}
 	os.Exit(1)
 }
@@ -124,6 +131,8 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		return addTool(path, args, out, stderr)
 	case "flow":
 		return addFlow(path, args, out)
+	case "catalog":
+		return catalogCommand(path, args, in, out)
 	case "remove":
 		if len(args) != 1 {
 			return errors.New("usage: remove NAME")
@@ -318,6 +327,7 @@ func addTool(path string, args []string, out, stderr io.Writer) error {
 		case index < 0:
 			cfg.Tools = append(cfg.Tools, tool)
 		case *replace:
+			tool.Resources = cfg.Tools[index].Resources
 			cfg.Tools[index] = tool
 		default:
 			return fmt.Errorf("tool %q already exists; use --replace to update it", tool.Name)
@@ -356,6 +366,38 @@ func addFlow(path string, args []string, out io.Writer) error {
 	return err
 }
 
+func catalogCommand(path string, args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 1 && args[0] == "export" {
+		config, err := loadConfig(path, true)
+		if err != nil {
+			return err
+		}
+		return writeJSON(out, config, true)
+	}
+	if len(args) != 2 || args[0] != "apply" {
+		return errors.New("usage: catalog export | apply FILE|-")
+	}
+	var config Config
+	if args[1] == "-" {
+		data, err := io.ReadAll(io.LimitReader(in, maxFile+1))
+		if err != nil {
+			return err
+		}
+		if len(data) > maxFile {
+			return errors.New("catalog exceeds 2 MiB")
+		}
+		if err := strictJSON(data, &config); err != nil {
+			return err
+		}
+	} else if err := readFileJSON(args[1], &config); err != nil {
+		return err
+	}
+	return modify(path, true, func(current *Config) error {
+		*current = config
+		return nil
+	})
+}
+
 func removeEntry(path, name string, out io.Writer) error {
 	err := modify(path, false, func(cfg *Config) error {
 		tools := len(cfg.Tools)
@@ -364,6 +406,11 @@ func removeEntry(path, name string, out io.Writer) error {
 		cfg.Flows = slices.DeleteFunc(cfg.Flows, func(entry Flow) bool { return entry.Name == name })
 		if tools == len(cfg.Tools) && flows == len(cfg.Flows) {
 			return fmt.Errorf("unknown entry %q", name)
+		}
+		for i := range cfg.Prompts {
+			if cfg.Prompts[i].Tool == name {
+				cfg.Prompts[i].Tool = ""
+			}
 		}
 		return nil
 	})

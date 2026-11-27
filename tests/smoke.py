@@ -157,7 +157,32 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         "name": "example", "description": "Sample Unicode notes",
         "mimeType": "text/plain", "text": "中文示例",
     }]
-    CONFIG.write_text(json.dumps(catalog), encoding="utf-8")
+    catalog["flows"].append({
+        "name": "batch_normalize", "description": "Normalize each text",
+        "inputs": {"list": {"type": "string"}}, "resources": ["example"],
+        "steps": [
+            {"id": "array", "tool": "stdin", "with": {"text": {"input": "list"}}},
+            {"id": "each", "tool": "normalize_text", "position": {"x": 90, "y": 240},
+             "loop": {"input": "text", "items": {"step": "array", "output": "json"}, "itemPointer": "/value"}},
+        ],
+    })
+    catalog["prompts"].append({
+        "name": "normalize_batch", "description": "Normalize a batch", "template": "Normalize these texts",
+        "tool": "batch_normalize",
+    })
+    run("catalog", "apply", "-", data=json.dumps(catalog))
+    assert json.loads(run("catalog", "export"))["flows"][-1] == catalog["flows"][-1]
+    batch_args = {"list": json.dumps([{"value": "  中文  示例  "}, {"value": "two   words"}])}
+    batch = json.loads(run("/batch_normalize", "--input", "-", data=json.dumps(batch_args)))
+    assert [item["json"] for item in json.loads(batch["stdout"])] == [
+        {"normalized": "中文 示例"}, {"normalized": "two words"},
+    ]
+    invalid = json.loads(run("/batch_normalize", "--input", "-", ok=False,
+                             data=json.dumps({"list": '[{"value":"ok"},{"value":123}]'})))
+    assert invalid["failedStep"] == "each" and "loop item 2" in invalid["error"]
+    oversize = json.loads(run("/batch_normalize", "--input", "-", ok=False,
+                              data=json.dumps({"list": json.dumps([{"value": "ok"}] * 51)})))
+    assert "limit of 50" in oversize["error"]
     direct_fixed = json.loads(run("/text_pipeline", "--input", "-", data=args))
     assert json.loads(direct_fixed["stdout"]) == {"words": 5}
 
@@ -190,6 +215,13 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         assert c.request(13, "resources/read", {"uri": uri})["result"]["contents"][0]["text"] == "中文示例"
         assert c.request(14, "resources/read", {"uri": "file:///unregistered.txt"})["error"]["code"] == -32002
         assert c.request(15, "resources/templates/list")["result"]["resourceTemplates"] == []
+        linked = c.request("linked", "prompts/get", {"name": "normalize_batch"})["result"]["messages"]
+        assert "batch_normalize" in linked[0]["content"]["text"]
+        assert linked[1]["content"] == {"type": "resource", "resource": {
+            "uri": uri, "mimeType": "text/plain", "text": "中文示例",
+        }}
+        result = c.request("batch", "tools/call", {"name": "batch_normalize", "arguments": batch_args})["result"]
+        assert not result["isError"] and result["structuredContent"]["stdout"] == batch["stdout"]
 
         run("add", "new_initializer", "--description", "Added in an ongoing session", "--", EXE, "version")
         assert any(tool["name"] == "new_initializer" for tool in c.request(16, "tools/list")["result"]["tools"])

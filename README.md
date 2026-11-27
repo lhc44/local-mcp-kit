@@ -2,17 +2,19 @@
 
 把现成的 Windows CLI、Python 脚本和可执行 JAR 注册成 MCP 工具。几条命令就能接入已有程序。Codex 和 CodeBuddy 只需配置一个 MCP 服务入口，也可以通过一次工具调用执行整个工作流。
 
-Local MCP Kit is a portable stdio MCP server for Windows. It wraps command-line programs and exposes sequential workflows as MCP tools.
+Local MCP Kit is a portable stdio MCP server for Windows. It wraps command-line programs and exposes local workflows as MCP tools.
 
 ## 本地可视化工作台
 
-Windows 解压后双击 EXE 即可在默认浏览器打开。也可以在终端执行 `local-mcp-kit.exe ui`，或用 `--config 路径 ui` 打开指定清单。页面和服务集成在同一个 EXE，界面仅监听本机回环地址。关闭启动控制台会结束界面服务。
+Windows 双击 EXE 即可打开桌面工作台。窗口内嵌 WebView2，启动时没有黑色控制台。点窗口右上角的关闭按钮会收起到系统托盘。点击托盘图标可以恢复窗口，右键选择 **退出** 会结束工作台进程。
+
+工作台只监听本机回环地址。窗口需要系统的 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。未安装时可通过托盘在浏览器中打开。终端可以用 `ui --browser` 直接使用浏览器，或用 `ui --no-open` 只打印访问链接。支持 `--config 路径 ui` 打开指定清单。
 
 | 页面 | 可以做什么 |
 | --- | --- |
 | 工具库 | 搜索、添加和编辑原生 CLI、Python、JAR。可临时试运行并查看输出、退出码和本次耗时。 |
-| 可视化编排 | 添加步骤、拖动或用箭头排序，为每一步的参数选择固定值、工作流输入和前序步骤输出。可在保存前试运行。 |
-| 资源与模板 | 保存文本、Markdown、JSON 资源，或创建带参数的 MCP 提示模板。 |
+| 可视化编排 | 拖动节点自由布局，用箭头调整执行顺序，添加工具、判断和逐项循环。参数可以绑定输入、固定值和前序输出。 |
+| 工具或工作流 → 模板与资源 | 关联提示模板，勾选共用的文本、Markdown、JSON 资料，也可以管理独立模板和资源。 |
 | 调用统计 | 查看工具和工作流的调用次数、成功与失败、平均耗时和最近耗时。 |
 | 客户端接入 | 生成 Codex TOML 和通用 stdio JSON 配置，可复制到 CodeBuddy 或其他兼容客户端。 |
 | 高级模式 | 导入、导出、格式化和校验完整配置文件。工具表单中的高级选项可编辑工作目录、解释器、stdin、编码、超时与精确参数数组。 |
@@ -25,6 +27,30 @@ Windows 解压后双击 EXE 即可在默认浏览器打开。也可以在终端�
 2. 点 **写查询**，例如 `SELECT total_cents FROM orders WHERE id = ?`。添加整数入参 `order_id`，SQL 参数顺序填 `order_id`。查询在只读事务里执行。结果为 `rows`、`row_count` 和 `first`，一次最多返回 200 行和 64 KiB。
 3. 在画布添加查询和「判断 / 断言」。例如，左值选择查询输出的 JSON Pointer `/first/total_cents`，运算符选「大于」，右值填 `1000`。后续工具可选择「判断为真」或「判断为假」时执行，也可以把判断设为断言，结果为假就结束工作流。
 4. 试运行后可以查看完成、跳过和失败的步骤。查询和工作流都能通过 MCP 调用。
+
+### 在画布处理一批数据
+
+拖节点左侧的手柄可以改变画布位置。节点编号和实线表示执行顺序。判断后的执行条件显示为虚线，配置位置在步骤设置中。需要整理布局时点 **自动排列**。
+
+例如，先查出待处理订单，再加一个 **循环 / 逐项执行** 节点。
+
+1. 循环的列表来源选查询步骤，列表路径填 `/rows`。
+2. 选一个接受订单 ID 的本地工具。指定要填入的参数为 `order_id`，从每项取字段填 `/id`。
+3. 有其他必填参数时，像普通工具步骤一样绑定。循环按输入顺序逐项执行，最多 50 项。下一步可以用 JSON Pointer `/0/json` 读取第一项解析后的 JSON 输出。
+
+循环成功时返回 JSON 数组，每项含 `stdout`，有诊断时含 `stderr`，stdout 是合法 JSON 时另含 `json`。空数组返回 `[]`。单项失败会结束循环并报告项号。已经完成的外部操作由相应工具自行管理。循环也可以遍历固定数组，或接受一个内容为 JSON 数组的文本入参。
+
+### 让提示模板带上工具资料
+
+在工具卡片或工作流卡片点 **模板与资源**。新建提示模板时可以生成带入参的调用模板。模板通过 MCP `prompts/get` 返回已填好的文本，并在选用时带上关联工具名和勾选资源的内容。模型或客户端可以接着调用工具。兼容客户端可以把这个入口显示在斜杠菜单。资源也可通过 MCP `resources/read` 单独读取，同一份资料可复用。直接调用工具仍传工具参数并读取执行结果。
+
+工具库的 **管理全部模板与资源** 可以处理共用资料和独立提示。完整清单的可视化设置也能通过 CLI 导出和应用。应用时会校验并替换整个清单。
+
+```text
+local-mcp-kit catalog export
+local-mcp-kit catalog apply catalog.json
+local-mcp-kit flow add flow.json --replace
+```
 
 ### 迁移工作区
 
@@ -40,10 +66,12 @@ Windows 解压后双击 EXE 即可在默认浏览器打开。也可以在终端�
 
 ```powershell
 $kit = (Resolve-Path .\local-mcp-kit-windows-x64.exe).Path
-& $kit version
-& $kit add who_am_i --description '显示当前 Windows 用户' -- whoami.exe
-& $kit run who_am_i
+& $kit version | Out-Host
+& $kit add who_am_i --description '显示当前 Windows 用户' -- whoami.exe | Out-Host
+& $kit run who_am_i | Out-Host
 ```
+
+PowerShell 中管道会等待 GUI 子系统的 EXE 执行完成。用 `| Out-Host` 可直接查看输出，用 `| ConvertFrom-Json` 可读取 `run` 的 JSON 结果。
 
 第一次注册会创建配置文件。Windows 默认路径是 `%APPDATA%\local-mcp-kit\config.json`。希望把配置和程序放在一起时，可以使用 `& $kit --config .\catalog.json add ...`。所有使用该清单的命令都需要同一个 `--config` 路径，也可以通过 `LOCAL_MCP_KIT_CONFIG` 环境变量指定。命令行参数优先。
 

@@ -285,7 +285,11 @@ func runFlowTool(ctx context.Context, catalog Catalog, step Step, args map[strin
 		}
 		bound[name] = value
 	}
-	return catalog.runTool(ctx, catalog.tools[step.Tool], bound)
+	tool := catalog.tools[step.Tool]
+	if step.Loop != nil {
+		return step.Loop.run(ctx, catalog, tool, args, outputs, bound)
+	}
+	return catalog.runTool(ctx, tool, bound)
 }
 
 func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, outputs map[string]Result) (json.RawMessage, error) {

@@ -82,16 +82,21 @@ summary { cursor: pointer; color: var(--accent); font-weight: 650; }
 details > .form-stack { margin-top: 12px; }
 .param-row { display: grid; grid-template-columns: minmax(75px, 1fr) minmax(68px, .65fr) minmax(90px, 1.3fr) auto; gap: 6px; align-items: end; margin-bottom: 8px; }
 .editor-split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(250px, 1fr); gap: 14px; align-items: start; }
-.canvas { padding: 26px 16px; display: grid; justify-items: center; background-color: #f3f8f4; background-image: radial-gradient(#cbdacf 1px, transparent 1px); background-size: 18px 18px; min-height: 360px; border-radius: 12px; }
-.start-node, .end-node { border: 1px solid #cae1d1; background: #e9f7ed; color: #18573c; border-radius: 30px; padding: 5px 15px; font-size: 12px; font-weight: 680; }
-.canvas .connector { height: 27px; width: 2px; background: #87aa97; position: relative; }
-.canvas .connector::after { content: ""; position: absolute; bottom: 0; left: -3px; width: 8px; height: 8px; border-bottom: 2px solid #87aa97; border-right: 2px solid #87aa97; transform: rotate(45deg); }
-.step-node { width: min(100%, 350px); background: var(--paper); border: 1px solid #bfd3c8; border-radius: 10px; padding: 9px; display: flex; gap: 5px; align-items: center; box-shadow: 0 3px 9px #20392c0b; }
-.step-node.selected { border-color: #238365; box-shadow: 0 0 0 2px #a2d8c2; }
-.step-node.drop { outline: 2px dashed var(--accent); }
-.step-select { padding: 3px 4px; flex: 1; min-width: 0; overflow-wrap: anywhere; border: 0; background: none; text-align: left; color: var(--ink); }
-.step-select strong, .step-select small { display: block; }
-.drag-handle { color: var(--muted); cursor: grab; padding: 0 2px; }
+.canvas { position: relative; overflow: auto; min-height: 390px; max-height: min(62vh, 690px); border: 1px solid var(--line); border-radius: 12px; overscroll-behavior: contain; }
+.canvas-surface { position: relative; min-width: 100%; background-color: #f3f8f4; background-image: radial-gradient(#cbdacf 1px, transparent 1px); background-size: 18px 18px; }
+.canvas-wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.canvas-wires path.sequence-wire { fill: none; stroke: #67907c; stroke-width: 2; }
+.canvas-wires path.gate-wire { fill: none; stroke: #927031; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.canvas-terminal { position: absolute; width: 244px; text-align: center; border: 1px solid #cae1d1; background: #e9f7ed; color: #18573c; border-radius: 30px; padding: 5px 15px; font-size: 12px; font-weight: 680; }
+.step-node { position: absolute; width: 244px; min-height: 64px; background: var(--paper); border: 1px solid #bfd3c8; border-radius: 10px; padding: 7px; display: flex; gap: 4px; align-items: center; box-shadow: 0 3px 9px #20392c0b; }
+.step-node.condition-node { background: #fffaf0; }
+.step-node.loop-node { background: #f4f1ff; }
+.step-node.selected { z-index: 1; border-color: #238365; box-shadow: 0 0 0 2px #a2d8c2; }
+.step-node.moving { z-index: 2; box-shadow: 0 9px 26px #20392c35; }
+.step-select { padding: 3px 4px; flex: 1; min-width: 0; border: 0; background: none; text-align: left; color: var(--ink); }
+.step-select strong, .step-select small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drag-handle { color: var(--muted); cursor: grab; padding: 11px 5px; touch-action: none; user-select: none; }
+.moving .drag-handle { cursor: grabbing; }
 .binding { border: 1px solid var(--line); border-radius: 9px; padding: 8px; display: grid; gap: 7px; }
 .binding code { overflow-wrap: anywhere; }
 .binding .subtle { font-size: 12px; }
@@ -99,6 +104,7 @@ details > .form-stack { margin-top: 12px; }
 .flow-add { margin-top: 13px; }
 .config-box { min-height: 260px; font-size: 13px; line-height: 1.5; tab-size: 2; }
 pre { background: #172922; color: #e8f6ea; padding: 14px; border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 350px; overflow: auto; margin: 0; }
+.context-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 7px; }
 .client-card { display: grid; gap: 13px; margin-bottom: 12px; }
 .notice, .error { padding: 9px 12px; border-radius: 7px; overflow-wrap: anywhere; }
 .notice { color: #315d4b; background: #e9f5ed; }
