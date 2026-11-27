@@ -1,0 +1,110 @@
+# Local MCP Kit
+
+把现成的 Windows CLI、Python 脚本和可执行 JAR 注册成 MCP 工具。几条命令就能接入已有程序。Codex 和 CodeBuddy 只需配置一个 MCP 服务入口，也可以通过一次工具调用执行整个工作流。
+
+Local MCP Kit is a portable stdio MCP server for Windows. It wraps command-line programs and exposes sequential workflows as MCP tools.
+
+## 1. 下载并试跑
+
+在 [Releases](https://github.com/lhc44/local-mcp-kit/releases) 下载与 Windows 架构对应的 EXE。常见 Intel 和 AMD 电脑选 **x64**。把 EXE 放在固定位置，再用 PowerShell 打开所在目录。
+
+```powershell
+$kit = (Resolve-Path .\local-mcp-kit-windows-x64.exe).Path
+& $kit version
+& $kit add who_am_i --description '显示当前 Windows 用户' -- whoami.exe
+& $kit run who_am_i
+```
+
+第一次注册会创建配置文件。Windows 默认路径是 `%APPDATA%\local-mcp-kit\config.json`。希望把配置和程序放在一起时，可以使用 `& $kit --config .\catalog.json add ...`。所有使用该清单的命令都需要同一个 `--config` 路径，也可以通过 `LOCAL_MCP_KIT_CONFIG` 环境变量指定。命令行参数优先。
+
+服务本体只有一个 EXE，通过标准输入输出通信，由客户端启动。CLI 工具需要它自己的可执行文件，Python 和 JAR 分别使用机器上已有的 Python 和 Java。
+
+## 2. 注册自己的程序
+
+| 类型 | 写法 |
+| --- | --- |
+| 原生 CLI | `add 工具名 --description 描述 -- 程序.exe 参数...` |
+| Python | `add 工具名 --kind python --description 描述 -- 脚本.py 参数...` |
+| JAR | `add 工具名 --kind jar --description 描述 -- 程序.jar 参数...` |
+
+`--param 'text:string:要处理的文本'` 声明一个 MCP 参数。`{{input.text}}` 将其传入指定的命令行参数，也可以传入 `--stdin` 所指定的标准输入模板。参数类型有 `string`、`integer`（64 位有符号）、`number` 和 `boolean`，每个声明的参数都需要填写。工具名和参数名以小写字母开头，可包含数字、下划线、连字符，最长 64 字符。
+
+下面的示例使用仓库内的 [Python 脚本和 Java 源文件](examples)。构建示例 JAR 需要 JDK 17 或更新版本。
+
+```powershell
+& $kit add normalize_text --kind python --description '整理文本中的空白' --param 'text:string:原始文本' -- .\examples\normalize_text.py '{{input.text}}'
+
+javac -encoding UTF-8 .\examples\WordCount.java
+jar --create --file .\examples\word-count.jar --main-class WordCount -C .\examples WordCount.class
+& $kit add word_count --kind jar --description '按空白统计词数' --param 'text:string:要统计的文本' --stdin '{{input.text}}' -- .\examples\word-count.jar
+
+& $kit list
+& $kit check
+'{"text":"hello   local MCP"}' | & $kit run normalize_text --input -
+```
+
+`--runtime 'C:\path\to\python.exe'` 可指定虚拟环境里的解释器，JAR 可同样指定 `java.exe`。JAR 需要能通过 `java -jar` 启动。原生 CLI 是可直接启动的 EXE 或 COM，PowerShell 脚本可通过 `powershell.exe -NoProfile -File` 接入。注册时，带目录的程序路径、脚本路径和 `--cwd` 相对于当前 PowerShell 目录解析。手动编辑 JSON 时，相对路径按清单所在目录解析。默认工作目录也是清单所在目录。
+
+子进程的 stdout 和 stderr 默认按 UTF-8 读取。如果旧工具使用 GBK 或 GB18030，注册时使用 `--encoding gbk` 或 `--encoding gb18030`。JSON 输入文件使用 UTF-8，支持文件开头的 BOM。Windows PowerShell 5.1 传中文时可以将输入保存成 UTF-8 文件，再用 `--input .\input.json`。
+
+## 3. 编排成一个工具
+
+工作流依次运行已注册的工具。示例 [text_pipeline.json](examples/text_pipeline.json) 将用户的 `text` 交给 Python，读取 Python 返回的 JSON 字段 `normalized`，再把它传给 JAR 计数。
+
+```powershell
+& $kit flow add .\examples\text_pipeline.json
+'{"text":"hello   local MCP"}' | & $kit run text_pipeline --input -
+```
+
+工作流的 `with` 用来给该步工具的每个必填参数赋值。
+
+| 写法 | 传入的值 |
+| --- | --- |
+| `"hello"`、`42`、`true` | 固定值 |
+| `{"input":"text"}` | 调用工作流时传入的参数 |
+| `{"step":"normalize","output":"stdout"}` | 指定前序步骤的标准输出原文 |
+| `{"step":"normalize","output":"stderr"}` | 指定前序步骤的标准错误原文 |
+| `{"step":"normalize","output":"json","field":"normalized"}` | 指定前序步骤 stdout 的一个顶层 JSON 字段 |
+| `{"step":"normalize","output":"json"}` | 指定前序步骤 stdout 里的单个 JSON 字符串、数字或布尔值 |
+
+中途失败会停止执行，并返回失败步骤和已经完成的步骤。成功返回最后一步的输出。单工具默认超时 30 秒，工作流默认总超时 120 秒。工具可用 `--timeout` 调整，工作流可用 JSON 中的 `timeoutSeconds` 调整。每个输出流最多保留 64 KiB。被截断的流无法作为后续步骤输入。超时和取消会结束直接子进程，子进程自行启动的其他进程由该程序管理。
+
+## 4. 接入 Codex 和 CodeBuddy
+
+先使用 `client` 生成包含本机绝对路径的配置片段。
+
+| 客户端 | 生成命令 | 配置位置 |
+| --- | --- | --- |
+| Codex | `& $kit client codex` | `~/.codex/config.toml`，添加生成的表 |
+| CodeBuddy CLI | `& $kit client codebuddy` | `~/.codebuddy/.mcp.json`，合并到现有 `mcpServers` |
+| CodeBuddy IDE | `& $kit client codebuddy` | CodeBuddy 设置的 MCP 配置编辑器 |
+
+Codex CLI 也可以直接添加默认清单。
+
+```powershell
+codex mcp add local_mcp_kit -- $kit serve
+codex mcp list
+```
+
+重新启动或重连 MCP 后，可以在会话中说「用 `text_pipeline` 统计 `hello local MCP` 的词数」。服务启动时读取工具清单。修改注册项后，再次重连客户端即可加载。
+
+[Codex 接入说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) · [CodeBuddy CLI 接入说明](https://www.codebuddy.cn/docs/cli/mcp) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+
+## 维护与构建
+
+- `add ... --replace -- TARGET ...` 更新同名工具。完整参数见 `add --help`。
+- `flow add FILE --replace` 更新同名工作流。
+- `remove NAME` 删除入口。工作流引用的工具需要先修改对应工作流。
+- `check` 检查清单、启动程序和工作目录。`run` 会实际执行工具并返回 JSON。
+- 工具按当前 Windows 用户的权限执行。程序路径和参数模板由本地清单定义。注册接受模型输入的工具时，按目标程序的规则固定子命令并限制可变参数。
+
+源码使用 Go 1.25 或更新版本。Windows 构建命令如下。
+
+```powershell
+$env:CGO_ENABLED = '0'
+go build -trimpath -ldflags '-s -w' -o local-mcp-kit.exe .
+```
+
+GitHub Actions 会在 Windows x64 和 Linux 运行实际流程测试，并为新版本发布 Windows x64、ARM64 以及 SHA-256 校验文件。MCP 服务支持 `2026-07-28` 的发现方式和 `2024-11-05` 至 `2025-11-25` 的初始化握手方式。
+
+[MIT License](LICENSE)
