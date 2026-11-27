@@ -14,13 +14,15 @@
       <nav aria-label="工作台菜单">
         <button type="button" data-page="tools"><span aria-hidden="true">▦</span>工具库</button>
         <button type="button" data-page="flows"><span aria-hidden="true">⌘</span>可视化编排</button>
+        <button type="button" data-page="context"><span aria-hidden="true">▤</span>资源与模板</button>
+        <button type="button" data-page="stats"><span aria-hidden="true">◷</span>调用统计</button>
         <button type="button" data-page="clients"><span aria-hidden="true">↗</span>客户端接入</button>
         <button type="button" data-page="advanced"><span aria-hidden="true">⌗</span>高级模式</button>
       </nav>
       <div class="sidebar-footer"><span class="local-dot"></span><span>本机工作台</span><span id="version"></span></div>
     </aside>
     <main id="workspace">
-      <header class="topline"><span id="breadcrumb">工作台</span><span class="protocol">本地 MCP · stdio</span></header>
+      <header class="topline"><span id="breadcrumb">工作台</span><div class="actions"><button class="btn small" type="button" id="command-palette">运行命令 <kbd>/</kbd></button><span class="protocol">本地 MCP · stdio</span></div></header>
       <div class="content" id="content" aria-live="off">
         <h1>正在连接本地工作台</h1>
       </div>

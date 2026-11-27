@@ -318,14 +318,15 @@ func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, output
 }
 
 type Catalog struct {
-	config Config
-	base   string
-	tools  map[string]Tool
-	flows  map[string]Flow
+	config    Config
+	base      string
+	statsPath string
+	tools     map[string]Tool
+	flows     map[string]Flow
 }
 
 func newCatalog(config Config, path string) Catalog {
-	catalog := Catalog{config: config, base: filepath.Dir(path), tools: make(map[string]Tool), flows: make(map[string]Flow)}
+	catalog := Catalog{config: config, base: filepath.Dir(path), statsPath: path + ".stats.json", tools: make(map[string]Tool), flows: make(map[string]Flow)}
 	for _, tool := range config.Tools {
 		catalog.tools[tool.Name] = tool
 	}
@@ -336,13 +337,21 @@ func newCatalog(config Config, path string) Catalog {
 }
 
 func (c Catalog) call(ctx context.Context, name string, args map[string]json.RawMessage) Result {
+	started := time.Now()
+	var result Result
 	if tool, ok := c.tools[name]; ok {
-		return tool.run(ctx, c.base, args)
+		result = tool.run(ctx, c.base, args)
+	} else if flow, ok := c.flows[name]; ok {
+		result = flow.run(ctx, c.base, c.tools, args)
+	} else {
+		return failure(fmt.Errorf("unknown tool %q", name))
 	}
-	if flow, ok := c.flows[name]; ok {
-		return flow.run(ctx, c.base, c.tools, args)
+	// Dashboard, CLI, and MCP can be separate processes. Statistics share a
+	// locked file and never hold the lock while running the user's program.
+	if err := recordStats(c.statsPath, name, time.Since(started), result.Error == ""); err != nil {
+		fmt.Fprintf(os.Stderr, "Local MCP Kit: cannot record call statistics: %v\n", err)
 	}
-	return failure(fmt.Errorf("unknown tool %q", name))
+	return result
 }
 
 func (c Catalog) contains(name string) bool {

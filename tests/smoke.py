@@ -148,6 +148,19 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
     assert Path(config["mcpServers"]["local_mcp_kit"]["command"]).resolve() == EXE
     assert run("client", "codex").startswith("[mcp_servers.local_mcp_kit]")
 
+    catalog = json.loads(CONFIG.read_text(encoding="utf-8"))
+    catalog["prompts"] = [{
+        "name": "count_text", "description": "Count words", "template": "Count {{input.text}}",
+        "inputs": {"text": "Prompt text"},
+    }]
+    catalog["resources"] = [{
+        "name": "example", "description": "Sample Unicode notes",
+        "mimeType": "text/plain", "text": "中文示例",
+    }]
+    CONFIG.write_text(json.dumps(catalog), encoding="utf-8")
+    direct_fixed = json.loads(run("/text_pipeline", "--input", "-", data=args))
+    assert json.loads(direct_fixed["stdout"]) == {"words": 5}
+
     with Client() as c:
         initialized = c.request(1, "initialize", {
             "protocolVersion": "2025-11-25",
@@ -155,6 +168,7 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
             "capabilities": {},
         })
         assert initialized["result"]["protocolVersion"] == "2025-11-25"
+        assert set(initialized["result"]["capabilities"]) == {"tools", "prompts", "resources"}
         c.send("notifications/initialized")
         listed = c.request(2, "tools/list")["result"]["tools"]
         assert {"local_cli", "normalize_text", "word_count", "text_pipeline"} <= {t["name"] for t in listed}
@@ -168,6 +182,24 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         c.send("notifications/cancelled", {"requestId": "cancel me"})
         time.sleep(2.2)
         c.request("pong", "ping")
+        assert c.request(10, "prompts/list")["result"]["prompts"][0]["name"] == "count_text"
+        c_prompt = c.request(11, "prompts/get", {"name": "count_text", "arguments": {"text": PHRASE}})
+        assert c_prompt["result"]["messages"][0]["content"]["text"] == "Count " + PHRASE
+        c_resource = c.request(12, "resources/list")["result"]["resources"][0]
+        uri = c_resource["uri"]
+        assert c.request(13, "resources/read", {"uri": uri})["result"]["contents"][0]["text"] == "中文示例"
+        assert c.request(14, "resources/read", {"uri": "file:///unregistered.txt"})["error"]["code"] == -32002
+        assert c.request(15, "resources/templates/list")["result"]["resourceTemplates"] == []
+
+        run("add", "new_initializer", "--description", "Added in an ongoing session", "--", EXE, "version")
+        assert any(tool["name"] == "new_initializer" for tool in c.request(16, "tools/list")["result"]["tools"])
+        assert not c.request(17, "tools/call", {"name": "new_initializer"})["result"]["isError"]
+        original = CONFIG.read_bytes()
+        CONFIG.write_text('{"incomplete":', encoding="utf-8")
+        assert c.request(18, "tools/call", {"name": "new_initializer"})["error"]["code"] == -32603
+        CONFIG.write_bytes(original)
+        run("remove", "new_initializer")
+        assert c.request(19, "tools/call", {"name": "new_initializer"})["error"]["code"] == -32602
 
     with Client() as c:
         discover = c.request("discover", "server/discover", {"_meta": META})
@@ -181,6 +213,15 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
             "_meta": META, "name": "text_pipeline", "arguments": {"text": PHRASE},
         })["result"]
         assert not result["isError"] and json.loads(result["structuredContent"]["stdout"]) == {"words": 5}
+        c_prompt = c.request(20, "prompts/get", {"_meta": META, "name": "count_text", "arguments": {"text": "中文"}})["result"]
+        assert c_prompt["resultType"] == "complete" and c_prompt["messages"][0]["content"]["text"] == "Count 中文"
+        assert c.request(21, "resources/read", {"_meta": META, "uri": uri})["result"]["resultType"] == "complete"
+        assert c.request(22, "resources/read", {"_meta": META, "uri": "file:///unregistered.txt"})["error"]["code"] == -32602
+
+    stats = json.loads(run("stats"))
+    assert stats["items"]["text_pipeline"]["succeeded"] == 3
+    assert stats["items"]["bad"]["failed"] == 1
+    assert stats["items"]["new_initializer"]["calls"] == 1
 
 print("CLI, Python, JAR, workflow, UTF-8/GBK, timeout, cancellation and both MCP lifecycles passed.")
 
@@ -223,6 +264,9 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             assert saved["revision"] != before["revision"]
             assert dashboard_call("/api/clients")["codex"].startswith("[mcp_servers.local_mcp_kit]")
             assert path.is_file()
+            assert saved["config"]["resources"][0]["name"] == "text_pipeline_help"
+            assert saved["config"]["prompts"][0]["name"] == "text_count"
+            assert dashboard_call("/api/stats")["items"]["text_pipeline"]["calls"] == 1
         finally:
             dashboard.terminate()
             dashboard.wait(timeout=10)

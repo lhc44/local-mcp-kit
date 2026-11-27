@@ -121,6 +121,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("PUT /api/catalog", d.putCatalog)
 	mux.HandleFunc("GET /api/clients", d.clients)
 	mux.HandleFunc("GET /api/sample", d.sample)
+	mux.HandleFunc("GET /api/stats", d.stats)
 	mux.HandleFunc("POST /api/run", d.run)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -224,6 +225,15 @@ func (d *dashboard) sample(w http.ResponseWriter, r *http.Request) {
 	dashboardJSON(w, http.StatusOK, dashboardSample(d.exe))
 }
 
+func (d *dashboard) stats(w http.ResponseWriter, r *http.Request) {
+	stats, err := loadStats(d.path + ".stats.json")
+	if err != nil {
+		dashboardError(w, http.StatusInternalServerError, err)
+		return
+	}
+	dashboardJSON(w, http.StatusOK, stats)
+}
+
 func (d *dashboard) run(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Config    Config                     `json:"config"`
@@ -272,6 +282,14 @@ func dashboardSample(exe string) Config {
 		{Name: "word_count", Description: "按空白分词，统计文本里的词数。", Kind: "cli", Target: exe,
 			Args: []string{"demo", "count"}, Stdin: "{{input.text}}", Inputs: input},
 	}
+	cfg.Prompts = []Prompt{{
+		Name: "text_count", Description: "使用文本工作流统计词数。", Inputs: map[string]string{"text": "要统计的文本"},
+		Template: "调用 MCP 工具 text_pipeline，使用下方文本作为 text 参数，并返回工具给出的词数。\n\n{{input.text}}",
+	}}
+	cfg.Resources = []Resource{{
+		Name: "text_pipeline_help", Description: "内置文本工作流的说明。", MIMEType: "text/markdown",
+		Text: "# 文本工作流\n先合并多余空白，再以空白为分隔符统计词数。\n",
+	}}
 	cfg.Flows = []Flow{{
 		Name: "text_pipeline", Description: "先整理文本中的空白，再统计词数。", Inputs: input,
 		Steps: []Step{

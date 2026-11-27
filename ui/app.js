@@ -3,7 +3,7 @@
 const content = document.querySelector("#content");
 const dialog = document.querySelector("#dialog");
 const dialogContent = document.querySelector("#dialog-content");
-const titles = { tools: "工具库", flows: "可视化编排", clients: "客户端接入", advanced: "高级模式" };
+const titles = { tools: "工具库", flows: "可视化编排", context: "资源与模板", stats: "调用统计", clients: "客户端接入", advanced: "高级模式" };
 const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -32,7 +32,7 @@ function node(tag, className = "", ...children) {
   const element = document.createElement(tag);
   element.className = className;
   for (const child of children) {
-    if (child !== undefined && child !== null) element.append(child);
+    if (child !== undefined && child !== null && child !== false) element.append(child);
   }
   return element;
 }
@@ -124,7 +124,7 @@ function updateSnapshot(snapshot) {
 
 async function save(config) {
   updateSnapshot(await api("catalog", "PUT", { config, revision: state.revision }));
-  toast("已保存。重连 MCP 客户端可加载更新。");
+  toast("已保存。若客户端仍显示旧列表，请刷新 MCP。");
 }
 
 function heading(title, description, ...actions) {
@@ -168,6 +168,8 @@ function render() {
   switch (state.page) {
     case "tools": renderTools(); break;
     case "flows": renderFlows(); break;
+    case "context": renderContext(); break;
+    case "stats": renderStats(); break;
     case "clients": renderClients(); break;
     case "advanced": renderAdvanced(); break;
   }
@@ -216,6 +218,11 @@ async function loadSample() {
     }
     config.tools.push(...sample.tools);
     config.flows.push(...sample.flows);
+    for (const key of ["prompts", "resources"]) {
+      config[key] ||= [];
+      const used = new Set(config[key].map(item => item.name));
+      config[key].push(...(sample[key] || []).filter(item => !used.has(item.name)));
+    }
     await save(config);
     state.page = "flows";
     editFlow(config.flows.find(flow => flow.name === "text_pipeline"));
@@ -746,7 +753,7 @@ function renderClients() {
   const holder = node("div", "form-stack", node("p", "", "正在生成本机配置…"));
   content.replaceChildren(heading("客户端接入", "复制启动配置到任何支持 stdio 的 MCP 客户端。"), holder);
   api("clients").then(data => {
-    const instructions = node("p", "notice", "保存工具或工作流后，请断开并重新连接该 MCP 服务，让客户端刷新工具列表。");
+    const instructions = node("p", "notice", "服务按最新有效配置执行。客户端如果缓存了工具列表，请刷新 MCP 或重连。CodeBuddy CLI 可在斜杠菜单中选择已注册的 MCP 提示模板。");
     holder.replaceChildren(instructions, ...[
       ["Codex", "~/.codex/config.toml", data.codex],
       ["CodeBuddy 与其他 JSON 配置客户端", "将生成的入口合并到客户端的 mcpServers。", data.codebuddy],
@@ -818,3 +825,199 @@ api("catalog").then(snapshot => {
 }).catch(error => content.replaceChildren(
   heading("无法连接本地工作台", "请打开程序控制台显示的完整链接。"),
   node("p", "error", error.message)));
+
+const contextTypes = {
+  resources: {
+    label: "资源", description: "供 MCP 客户端读取的文本、Markdown 或 JSON。",
+    name: "如 project_notes", help: "只共享你在此保存的文本内容。",
+  },
+  prompts: {
+    label: "提示模板", description: "兼容客户端可把模板显示在斜杠菜单中。",
+    name: "如 text_count", help: "用 {{input.text}} 声明必填文本参数。选择模板会向客户端提供提示内容。",
+  },
+};
+
+function renderContext() {
+  const sections = Object.entries(contextTypes).map(([key, info]) => {
+    const entries = state.config[key] || [];
+    return node("section", "panel panel-pad client-card",
+      node("div", "panel-head", node("h2", "", info.label),
+        button("＋ 添加" + info.label, () => editContext(key), "primary")),
+      node("p", "", info.description),
+      entries.length ? node("div", "cards", ...entries.map(entry => node("article", "panel tool-card",
+        node("h3", "", entry.name), node("p", "", entry.description),
+        node("code", "subtle", key === "resources" ? "local-mcp-kit://resource/" + entry.name : "/local_mcp_kit:" + entry.name),
+        node("div", "actions",
+          button("编辑", () => editContext(key, entry), "small"),
+          button("移除", () => deleteContext(key, entry), "small danger"))))) :
+        node("p", "notice", "还没有" + info.label + "。"));
+  });
+  content.replaceChildren(heading("资源与模板", "管理可共享的上下文和斜杠提示入口。"), ...sections);
+}
+
+function applyNameChange(config, key, previous, entry) {
+  const entries = config[key] || [];
+  const index = entries.findIndex(item => item.name === previous);
+  if (index === -1) entries.push(entry);
+  else entries[index] = entry;
+  config[key] = entries;
+  return config;
+}
+
+async function deleteContext(key, item) {
+  if (!confirm("移除 " + item.name + "？")) return;
+  const config = copy(state.config);
+  config[key] = config[key].filter(entry => entry.name !== item.name);
+  try {
+    await save(config);
+    renderContext();
+  } catch (err) {
+    openDialog("无法移除", () => node("p", "error", localError(err)));
+  }
+}
+
+function editContext(key, original) {
+  const info = contextTypes[key];
+  const resource = key === "resources";
+  openDialog((original ? "编辑" : "添加") + info.label, () => {
+    const name = input(original?.name, info.name);
+    const description = input(original?.description, "简要描述用途");
+    const mimeOptions = [["text/plain", "纯文本"], ["text/markdown", "Markdown"], ["application/json", "JSON"]];
+    if (original?.mimeType && !mimeOptions.some(([value]) => value === original.mimeType)) {
+      mimeOptions.push([original.mimeType, original.mimeType]);
+    }
+    const mime = select(mimeOptions, original?.mimeType || "text/plain");
+    const text = textarea((resource ? original?.text : original?.template) || "", info.help, 8, "code");
+    const error = errorBox();
+    const actions = node("div", "actions");
+    if (resource) {
+      const file = input("", "", "file");
+      file.hidden = true;
+      file.accept = ".txt,.md,.json,text/plain,text/markdown,application/json";
+      file.addEventListener("change", async () => {
+        try {
+          const selected = file.files[0];
+          if (!selected) return;
+          if (selected.size > 64 * 1024) throw new Error("资源文件不能超过 64 KiB。");
+          text.value = new TextDecoder("utf-8", { fatal: true }).decode(await selected.arrayBuffer());
+          if (/\.json$/i.test(selected.name)) mime.value = "application/json";
+          else if (/\.md$/i.test(selected.name)) mime.value = "text/markdown";
+          else mime.value = "text/plain";
+          showError(error);
+        } catch (err) {
+          showError(error, err);
+        } finally {
+          file.value = "";
+        }
+      });
+      actions.append(button("从 UTF-8 文件载入", () => file.click(), "small"), file);
+    } else {
+      const tools = [...state.config.tools, ...state.config.flows];
+      const target = select([["", "选择工具或工作流"], ...tools.map(tool => [tool.name, tool.name])], "");
+      target.setAttribute("aria-label", "绑定的工具");
+      const fill = button("生成调用模板", () => {
+        const item = tools.find(tool => tool.name === target.value);
+        if (!item) return;
+        if (text.value.trim() && !confirm("替换当前模板正文？")) return;
+        if (!name.value) name.value = item.name;
+        if (!description.value) description.value = item.description;
+        const parameters = Object.keys(item.inputs || {}).map(arg => arg + " = {{input." + arg + "}}");
+        text.value = "使用 MCP 工具 " + item.name + " 完成此请求，并返回工具结果。" +
+          (parameters.length ? "\n\n传给工具的参数：\n" + parameters.join("\n") : "");
+      }, "small");
+      const pick = node("div", "grid-two", target, fill);
+      if (tools.length) actions.append(pick);
+    }
+    const apply = button("保存" + info.label, async () => {
+      apply.disabled = true;
+      showError(error);
+      try {
+        const label = name.value.trim();
+        checkIdentity(label, description.value);
+        const entry = { name: label, description: description.value.trim() };
+        if (resource) {
+          entry.mimeType = mime.value || original?.mimeType || "text/plain";
+          entry.text = text.value;
+        } else {
+          entry.template = text.value;
+          entry.inputs = Object.fromEntries([...text.value.matchAll(/\{\{input\.([a-z][a-z0-9_-]{0,63})\}\}/g)]
+            .map(match => [match[1], (original?.inputs || {})[match[1]] || ""]));
+        }
+        await save(applyNameChange(copy(state.config), key, original?.name, entry));
+        dialog.close();
+        renderContext();
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        apply.disabled = false;
+      }
+    }, "primary");
+    return node("div", "form-stack", node("div", "grid-two", field("名称", name), field("说明", description)),
+      resource && field("内容类型", mime), actions,
+      field(resource ? "资源内容" : "模板正文", text, info.help), error,
+      node("div", "dialog-footer", button("取消", () => dialog.close()), apply));
+  });
+}
+
+function renderStats() {
+  const holder = node("section", "panel panel-pad client-card");
+  const refresh = async () => {
+    holder.replaceChildren(node("p", "", "正在加载统计…"));
+    try {
+      const data = await api("stats");
+      const totals = data.totals;
+      const summary = node("div", "grid-three",
+        ...[["调用次数", totals.calls], ["成功", totals.succeeded], ["失败或取消", totals.failed]].map(([label, value]) =>
+          node("div", "stat-summary", node("small", "", label), node("strong", "", String(value)))));
+      const entries = Object.entries(data.items);
+      entries.sort(([, a], [, b]) => b.lastAt.localeCompare(a.lastAt));
+      const table = node("table", "stats-table",
+        node("thead", "", node("tr", "", ...["工具或工作流", "次数", "成功", "失败或取消", "平均耗时", "最近耗时"]
+          .map(text => node("th", "", text)))),
+        node("tbody", "", ...entries.map(([name, info]) => node("tr", "",
+          node("th", "", name), ...[info.calls, info.succeeded, info.failed,
+            Math.round(info.totalMs / info.calls) + " ms", info.lastMs + " ms"].map(value => node("td", "", String(value)))))));
+      holder.replaceChildren(summary, entries.length ? node("div", "stats-scroll", table) : node("p", "notice", "完成第一次调用后会在这里显示它的统计。"));
+    } catch (err) {
+      holder.replaceChildren(node("p", "error", localError(err)));
+    }
+  };
+  content.replaceChildren(heading("调用统计", "统计本机工作台、终端和 MCP 客户端的工具与工作流调用。", button("刷新", refresh)), holder);
+  refresh();
+}
+
+function openPalette() {
+  if (!state.config || dialog.open) return;
+  const tools = [...state.config.flows.map(item => [item, "工作流"]), ...state.config.tools.map(item => [item, kindNames[item.kind]])];
+  openDialog("运行命令", () => {
+    const search = input("", "输入名称，如 /text_pipeline", "search");
+    search.setAttribute("aria-label", "查找运行命令");
+    const matches = node("div", "form-stack");
+    let filtered = [];
+    const draw = () => {
+      const query = search.value.toLowerCase().trim().replace(/^\//, "");
+      filtered = tools.filter(([tool]) => (tool.name + " " + tool.description).toLowerCase().includes(query));
+      matches.replaceChildren(...(filtered.length ? filtered.map(([tool, label]) =>
+        button("/" + tool.name + " · " + label, () => tryRun(state.config, tool))) : [node("p", "", "没有匹配的命令。")]));
+    };
+    search.addEventListener("input", draw);
+    search.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" && filtered.length === 1) {
+        ev.preventDefault();
+        tryRun(state.config, filtered[0][0]);
+      }
+    });
+    draw();
+    queueMicrotask(() => search.focus());
+    return node("div", "form-stack", search, matches);
+  });
+}
+
+document.querySelector("#command-palette").addEventListener("click", openPalette);
+document.addEventListener("keydown", ev => {
+  if (ev.key === "/" && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !dialog.open &&
+      !ev.target.closest("input, textarea, select, [contenteditable]")) {
+    ev.preventDefault();
+    openPalette();
+  }
+});

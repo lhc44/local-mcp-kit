@@ -65,9 +65,11 @@ type Reference struct {
 }
 
 type Config struct {
-	Version int    `json:"version"`
-	Tools   []Tool `json:"tools"`
-	Flows   []Flow `json:"flows"`
+	Version   int        `json:"version"`
+	Tools     []Tool     `json:"tools"`
+	Flows     []Flow     `json:"flows"`
+	Prompts   []Prompt   `json:"prompts,omitempty"`
+	Resources []Resource `json:"resources,omitempty"`
 }
 
 func emptyConfig() Config {
@@ -181,7 +183,7 @@ func (cfg Config) validate() error {
 			return fmt.Errorf("workflow %s: %w", flow.Name, err)
 		}
 	}
-	return nil
+	return validateContexts(cfg.Prompts, cfg.Resources)
 }
 
 func validateEntry(name, description string, inputs map[string]Parameter, seen map[string]bool) error {

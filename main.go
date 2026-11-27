@@ -33,6 +33,8 @@ Usage: local-mcp-kit [--config FILE] COMMAND
   remove NAME                          Remove an entry
   check                                Validate config and find executables
   run NAME [--input FILE|-]             Run with a JSON object from file or stdin
+  /NAME [--input FILE|-]                Run a named tool or workflow directly
+  stats                                Print local invocation statistics as JSON
   client codex|codebuddy               Print config for an MCP client
   serve                                Start the stdio MCP server
   version                              Print the version
@@ -76,6 +78,9 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		return nil
 	}
 	command, args := args[0], args[1:]
+	if name, slash := strings.CutPrefix(command, "/"); slash && namePattern.MatchString(name) {
+		command, args = "run", append([]string{name}, args...)
+	}
 	if command == "version" {
 		fmt.Fprintln(out, version)
 		return nil
@@ -108,7 +113,21 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 			return errors.New("usage: client codex|codebuddy")
 		}
 		return clientConfig(path, args[0], out)
-	case "list", "check", "serve":
+	case "stats":
+		if len(args) != 0 {
+			return errors.New("usage: stats")
+		}
+		stats, err := loadStats(path + ".stats.json")
+		if err != nil {
+			return err
+		}
+		return writeJSON(out, stats, true)
+	case "serve":
+		if len(args) != 0 {
+			return errors.New("usage: serve")
+		}
+		return serve(ctx, path, in, out)
+	case "list", "check":
 		if len(args) != 0 {
 			return fmt.Errorf("usage: %s", command)
 		}
@@ -125,8 +144,6 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	}
 	catalog := newCatalog(cfg, path)
 	switch command {
-	case "serve":
-		return serve(ctx, catalog, in, out)
 	case "list":
 		if len(cfg.Tools)+len(cfg.Flows) == 0 {
 			fmt.Fprintln(out, "No registered tools or workflows.")

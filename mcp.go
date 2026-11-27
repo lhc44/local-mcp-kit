@@ -89,7 +89,7 @@ func (c Catalog) definitions() []toolDefinition {
 }
 
 type mcpSession struct {
-	catalog     Catalog
+	catalogPath string
 	ctx         context.Context
 	cancel      context.CancelFunc
 	out         io.Writer
@@ -102,9 +102,9 @@ type mcpSession struct {
 	legacyReady bool
 }
 
-func serve(ctx context.Context, catalog Catalog, in io.Reader, out io.Writer) error {
+func serve(ctx context.Context, catalogPath string, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
-	s := mcpSession{catalog: catalog, ctx: ctx, cancel: cancel, out: out, pending: make(map[string]*inFlightCall)}
+	s := mcpSession{catalogPath: catalogPath, ctx: ctx, cancel: cancel, out: out, pending: make(map[string]*inFlightCall)}
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64<<10), maxFile)
 	for scanner.Scan() {
@@ -186,7 +186,7 @@ func (s *mcpSession) receive(line []byte) {
 		return
 	}
 	info := map[string]string{"name": "local-mcp-kit", "version": version}
-	capabilities := map[string]any{"tools": map[string]any{}}
+	capabilities := map[string]any{"tools": struct{}{}, "prompts": struct{}{}, "resources": struct{}{}}
 	supported := append([]string{modernVersion}, legacyVersions...)
 	metaVersion := meta["io.modelcontextprotocol/protocolVersion"]
 	modern := len(metaVersion) > 0 || req.Method == "server/discover"
@@ -228,16 +228,53 @@ func (s *mcpSession) receive(line []byte) {
 		s.replyError(req.ID, -32600, "Complete initialize or supply modern MCP protocol metadata")
 		return
 	}
-	switch req.Method {
-	case "ping":
+	if req.Method == "ping" {
 		s.reply(req.ID, complete(modern, map[string]any{}), nil)
-	case "tools/list":
-		s.reply(req.ID, complete(modern, map[string]any{"tools": s.catalog.definitions()}), nil)
-	case "tools/call":
-		s.call(req.ID, key, params, modern)
+		return
+	}
+	switch req.Method {
+	case "tools/list", "tools/call", "prompts/list", "prompts/get", "resources/list", "resources/read", "resources/templates/list":
 	default:
 		s.replyError(req.ID, -32601, "Method not found")
+		return
 	}
+	cfg, err := loadConfig(s.catalogPath, true)
+	if err != nil {
+		s.replyError(req.ID, -32603, "Cannot load the local catalog: "+err.Error())
+		return
+	}
+	catalog := newCatalog(cfg, s.catalogPath)
+	var result map[string]any
+	switch req.Method {
+	case "tools/list":
+		result = map[string]any{"tools": catalog.definitions()}
+	case "tools/call":
+		s.call(catalog, req.ID, key, params, modern)
+		return
+	case "prompts/list":
+		result = map[string]any{"prompts": listPrompts(cfg)}
+	case "prompts/get":
+		result, err = promptResult(cfg, params)
+		if err != nil {
+			s.replyError(req.ID, -32602, err.Error())
+			return
+		}
+	case "resources/list":
+		result = map[string]any{"resources": listResources(cfg)}
+	case "resources/read":
+		var rpcErr *rpcError
+		result, rpcErr = resourceResult(cfg, params)
+		if rpcErr != nil {
+			if !modern && rpcErr.Message == "Resource not found" {
+				rpcErr.Code = -32002
+			}
+			s.reply(req.ID, nil, rpcErr)
+			return
+		}
+	case "resources/templates/list":
+		result = map[string]any{"resourceTemplates": []any{}}
+	}
+	s.reply(req.ID, complete(modern, result), nil)
 }
 
 func complete(modern bool, result map[string]any) map[string]any {
@@ -269,10 +306,10 @@ func (s *mcpSession) notification(req rpcRequest) {
 	}
 }
 
-func (s *mcpSession) call(id json.RawMessage, key string, params map[string]json.RawMessage, modern bool) {
+func (s *mcpSession) call(catalog Catalog, id json.RawMessage, key string, params map[string]json.RawMessage, modern bool) {
 	var name string
 	var args map[string]json.RawMessage
-	if json.Unmarshal(params["name"], &name) != nil || !s.catalog.contains(name) {
+	if json.Unmarshal(params["name"], &name) != nil || !catalog.contains(name) {
 		s.replyError(id, -32602, "Unknown or missing tool name")
 		return
 	}
@@ -296,7 +333,7 @@ func (s *mcpSession) call(id json.RawMessage, key string, params map[string]json
 	go func() {
 		defer s.workers.Done()
 		defer cancel()
-		result := s.catalog.call(ctx, name, args)
+		result := catalog.call(ctx, name, args)
 		s.pendingMu.Lock()
 		cancelled := call.cancelled
 		delete(s.pending, key)

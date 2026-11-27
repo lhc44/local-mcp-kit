@@ -12,10 +12,12 @@ Windows 解压后双击 EXE 即可在默认浏览器打开。也可以在终端�
 | --- | --- |
 | 工具库 | 搜索、添加和编辑原生 CLI、Python、JAR。可临时试运行并查看输出、退出码和本次耗时。 |
 | 可视化编排 | 添加步骤、拖动或用箭头排序，为每一步的参数选择固定值、工作流输入和前序步骤输出。可在保存前试运行。 |
+| 资源与模板 | 保存文本、Markdown、JSON 资源，或创建带参数的 MCP 提示模板。 |
+| 调用统计 | 查看工具和工作流的调用次数、成功与失败、平均耗时和最近耗时。 |
 | 客户端接入 | 生成 Codex TOML 和通用 stdio JSON 配置，可复制到 CodeBuddy 或其他兼容客户端。 |
 | 高级模式 | 导入、导出、格式化和校验完整配置文件。工具表单中的高级选项可编辑工作目录、解释器、stdin、编码、超时与精确参数数组。 |
 
-新手可以点 **载入示例**，试运行自带的文本整理和词数统计工作流。该示例直接复用本程序的内置命令。保存清单后重连 MCP 客户端，工具列表才会刷新。
+第一次使用可以点 **载入示例**，试运行自带的文本整理和词数统计工作流。顶部的 **运行命令** 也可以打开手动执行面板。索引更新后，下一次 MCP 列出或调用工具会读取最新配置。客户端菜单如果缓存了旧列表，可以重连刷新。
 
 ## 1. 下载并试跑
 
@@ -101,9 +103,26 @@ codex mcp add local_mcp_kit -- $kit serve
 codex mcp list
 ```
 
-重新启动或重连 MCP 后，可以在会话中说「用 `text_pipeline` 统计 `hello local MCP` 的词数」。服务启动时读取工具清单。修改注册项后，再次重连客户端即可加载。
+重新启动或重连 MCP 后，可以在会话中说「用 `text_pipeline` 统计 `hello local MCP` 的词数」。服务每次列出或调用时读取最新有效配置。已开始的工作流使用调用开始时读取的配置。客户端如果缓存了列表，重新连接即可刷新菜单。
 
 [Codex 接入说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) · [CodeBuddy CLI 接入说明](https://www.codebuddy.cn/docs/cli/mcp) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+
+## 手动调用、提示模板与资源
+
+在工作台按 `/`，输入名称后选择工具或工作流，填写参数并执行。也可以在 PowerShell 直接运行同名入口。
+
+```powershell
+'{"text":"hello local MCP"}' | & $kit /text_pipeline --input -
+& $kit stats
+```
+
+- **Tools** 提供已注册的 CLI、Python、JAR 和顺序工作流。
+- **Prompts** 提供带字符串参数的模板。正文可用 `{{input.text}}`，兼容的 CodeBuddy CLI 可选 `/local_mcp_kit:text_count` 一类入口。选择模板会把提示交给客户端，实际工具调用由客户端发起。
+- **Resources** 提供你保存的 UTF-8 文本快照。可以从本机文件导入纯文本、Markdown 或 JSON。客户端只能读取已登记的 `local-mcp-kit://resource/<名称>`，资源 URI 本身不会被解释为本地路径。
+
+工作台和终端的固定调用入口共享相同的执行逻辑。MCP、终端和工作台试运行都写入本地统计，记录次数、结果类别和耗时，不记录参数或输出。工作流按一次顶层调用统计，单独执行某个步骤工具时才计入该工具。统计文件在配置文件同目录，后缀为 `.stats.json`，保留最近 256 个入口的明细和累计总数。
+
+v0.2 的配置可由 v0.3 直接读取。新增的资源和模板字段是可选的，原有工具和工作流仍使用同一配置。
 
 ## 维护与构建
 
