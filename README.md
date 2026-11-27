@@ -97,14 +97,14 @@ Python 和 JAR 也是通过命令行启动的程序。选择 Python 类型时只
 下面的示例使用仓库内的 [Python 脚本和 Java 源文件](examples)。构建示例 JAR 需要 JDK 17 或更新版本。
 
 ```powershell
-& $kit add normalize_text --kind python --description '整理文本中的空白' --param 'text:string:原始文本' -- .\examples\normalize_text.py '{{input.text}}'
+& $kit add normalize_text --kind python --description '整理文本中的空白' --param 'text:string:原始文本' -- .\examples\normalize_text.py '{{input.text}}' | Out-Host
 
 javac -encoding UTF-8 .\examples\WordCount.java
 jar --create --file .\examples\word-count.jar --main-class WordCount -C .\examples WordCount.class
-& $kit add word_count --kind jar --description '按空白统计词数' --param 'text:string:要统计的文本' --stdin '{{input.text}}' -- .\examples\word-count.jar
+& $kit add word_count --kind jar --description '按空白统计词数' --param 'text:string:要统计的文本' --stdin '{{input.text}}' -- .\examples\word-count.jar | Out-Host
 
-& $kit list
-& $kit check
+& $kit list | Out-Host
+& $kit check | Out-Host
 '{"text":"hello   local MCP"}' | & $kit run normalize_text --input -
 ```
 
@@ -119,7 +119,7 @@ jar --create --file .\examples\word-count.jar --main-class WordCount -C .\exampl
 工作流依次运行已注册的工具。示例 [text_pipeline.json](examples/text_pipeline.json) 将用户的 `text` 交给 Python，读取 Python 返回的 JSON 字段 `normalized`，再把它传给 JAR 计数。
 
 ```powershell
-& $kit flow add .\examples\text_pipeline.json
+& $kit flow add .\examples\text_pipeline.json | Out-Host
 '{"text":"hello   local MCP"}' | & $kit run text_pipeline --input -
 ```
 
@@ -163,7 +163,7 @@ codex mcp list
 
 ```powershell
 '{"text":"hello local MCP"}' | & $kit /text_pipeline --input -
-& $kit stats
+& $kit stats | Out-Host
 ```
 
 - **Tools** 提供已注册的 CLI、Python、JAR 和顺序工作流。
@@ -172,7 +172,7 @@ codex mcp list
 
 工作台和终端的固定调用入口共享相同的执行逻辑。MCP、终端和工作台试运行都写入本地统计，记录次数、结果类别和耗时，不记录参数或输出。工作流按一次顶层调用统计，单独执行某个步骤工具时才计入该工具。统计文件在配置文件同目录，后缀为 `.stats.json`，保留最近 256 个入口的明细和累计总数。
 
-v0.2 的配置可由 v0.3 直接读取。新增的资源和模板字段是可选的，原有工具和工作流仍使用同一配置。
+v0.4 的清单可由 v0.5 直接读取。原有工作流会自动排列，保存后可保留新设置的节点位置。
 
 ## 维护与构建
 
@@ -186,9 +186,9 @@ v0.2 的配置可由 v0.3 直接读取。新增的资源和模板字段是可选
 
 ```powershell
 $env:CGO_ENABLED = '0'
-go build -trimpath -ldflags '-s -w' -o local-mcp-kit.exe .
+go build -trimpath -ldflags '-H=windowsgui -s -w' -o local-mcp-kit.exe .
 ```
 
-GitHub Actions 会在 Windows x64 和 Linux 运行实际流程测试，并为新版本发布 Windows x64、ARM64 以及 SHA-256 校验文件。MCP 服务支持 `2026-07-28` 的发现方式和 `2024-11-05` 至 `2025-11-25` 的初始化握手方式。
+GitHub Actions 会在 Windows x64 和 Linux 运行实际流程测试，并在 Windows 上验证桌面工作台启动和退出。存在系统托盘时，还会验证关窗隐藏和托盘恢复。每个新版本发布 Windows x64、ARM64 以及 SHA-256 校验文件。MCP 服务支持 `2026-07-28` 的发现方式和 `2024-11-05` 至 `2025-11-25` 的初始化握手方式。
 
 [MIT License](LICENSE)
