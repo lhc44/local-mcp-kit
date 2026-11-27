@@ -4,7 +4,7 @@ const content = document.querySelector("#content");
 const dialog = document.querySelector("#dialog");
 const dialogContent = document.querySelector("#dialog-content");
 const confirmation = document.querySelector("#confirmation");
-const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "模板与资源", stats: "调用统计", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
+const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "模板与资源", stats: "调用统计", history: "运行记录", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
 const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: "MySQL", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -213,6 +213,7 @@ function render() {
     case "flows": renderFlows(); break;
     case "context": renderContext(); break;
     case "stats": renderStats(); break;
+    case "history": renderHistory(); break;
     case "clients": renderClients(); break;
     case "workspace": renderWorkspace(); break;
     case "advanced": renderAdvanced(); break;
@@ -241,11 +242,14 @@ function toolCard(entry, isFlow = false) {
   ].map((value, i) => !i ? value : value ? value + (i === 1 ? " 个模板" : " 个资源") : "").filter(Boolean).join(" · ");
   return node("article", "panel tool-card",
     node("div", "tool-identity", node("h2", "", entry.name), node("span", "tag " + type, kindNames[type])),
-    node("div", "tool-details", node("p", "", entry.description), node("small", "caption", details)),
+    node("div", "tool-details", node("p", "", entry.description), node("small", "caption",
+      [details, entry.group, ...(entry.tags || []), entry.localOnly ? "仅本机" : "已发布"].filter(Boolean).join(" · "))),
     node("div", "actions",
       button(isFlow ? "打开编排" : "编辑", () => isFlow ? editFlow(entry) : entry.kind === "mysql" ? editQuery(entry) : editTool(entry), "small"),
       button("试运行", () => tryRun(state.config, entry), "small"),
       button("模板与资源", () => editEntryContext(keyForEntry(isFlow), entry.name), "small"),
+      button("分组与发布", () => entrySettings(entry, isFlow), "small"),
+      isFlow && button("导出包", () => exportWorkflowPack(entry), "small"),
       button("移除", () => removeEntry(entry.name, isFlow), "small danger")));
 }
 
@@ -286,6 +290,7 @@ function renderTools() {
   const items = state.config.tools;
   const add = () => editTool(null);
   const head = heading("工具库", "",
+    button("工具预设", toolPresets), button("依赖检查", dependenciesDialog),
     button("管理全部模板与资源", () => openContextCatalog("tools")),
     items.length ? button("载入示例", loadSample) : null, button("添加 MySQL 查询", () => editQuery()), button("＋ 添加本地命令", add, "primary"));
   const failure = errorBox();
@@ -295,24 +300,7 @@ function renderTools() {
       button("添加第一个本地命令", add, "primary"), button("载入示例", loadSample)), failure);
     return;
   }
-  const search = input("", "搜索工具名称或说明", "search");
-  search.setAttribute("aria-label", "搜索工具");
-  const type = select([["all", "全部类型"], ...Object.entries(kindNames).filter(([, label]) => label !== kindNames.flow)], "all");
-  type.setAttribute("aria-label", "工具类型");
-  const list = node("div", "cards tool-list");
-  const count = node("small", "subtle");
-  count.setAttribute("role", "status");
-  const show = () => {
-    const match = items.filter(item => (type.value === "all" || item.kind === type.value) &&
-      (item.name + " " + item.description).toLowerCase().includes(search.value.trim().toLowerCase()));
-    count.textContent = match.length + " 个工具";
-    list.replaceChildren(...(match.length ? match.map(item => toolCard(item)) : [node("p", "", "没有匹配的工具。")]));
-  };
-  search.addEventListener("input", show);
-  type.addEventListener("change", show);
-  const typeWrap = node("div", "", type);
-  content.replaceChildren(head, node("div", "toolbar", node("div", "", search), typeWrap, count), list, failure);
-  show();
+  content.replaceChildren(head, ...entrySearch(items, false), failure);
 }
 
 function readParams(rows) {
@@ -356,14 +344,17 @@ function withEntry(key, entry, previous) {
   const config = copy(state.config);
   const list = config[key];
   const position = list.findIndex(item => item.name === previous);
-  if (position >= 0) list[position] = { resources: list[position].resources, ...entry };
+  if (position >= 0) {
+    const { resources, group, tags, localOnly } = list[position];
+    list[position] = { resources, group, tags, localOnly, ...entry };
+  }
   else list.push(entry);
   return config;
 }
 
-function editTool(original) {
+function editTool(original, preset) {
   openDialog(original ? "编辑本地命令" : "添加本地命令", () => {
-    const source = original || {};
+    const source = original || preset || {};
     const name = input(source.name, "如 normalize_text");
     name.readOnly = Boolean(original);
     const description = input(source.description, "如 整理文本中的空白");
@@ -429,7 +420,7 @@ function editTool(original) {
       if (stdin.value) tool.stdin = stdin.value;
       if (timeout.value) tool.timeoutSeconds = Number(timeout.value);
       if (encoding.value) tool.encoding = encoding.value;
-      return { tool, config: withEntry("tools", tool, source.name) };
+      return { tool, config: withEntry("tools", tool, original?.name) };
     };
     const preview = node("div", "form-stack");
     function clearPreview() {
@@ -523,31 +514,78 @@ function showRunResult(element, data) {
     result.error && node("p", "", result.error), ...sections);
 }
 
-function tryRun(config, entry) {
+function tryRun(config, entry, locate, onTrace) {
+  const isFlow = Array.isArray(entry.steps);
   openDialog("试运行 " + entry.name, () => {
-    const controls = Object.entries(entry.inputs || {}).map(([name, param]) =>
-      [name, param, valueControl(param.type, entry.name === "text_pipeline" && name === "text" ? "你好   local MCP" : undefined)]);
+    const controls = Object.entries(entry.inputs || {}).map(([name, param]) => {
+      const value = entry.example?.[name] ?? (entry.name === "text_pipeline" && name === "text" ? "你好   local MCP" : undefined);
+      const control = param.type === "string" && (typeof value === "string" && value.includes("\n")) ? textarea(value, "", 5) : valueControl(param.type, value);
+      return [name, param, control];
+    });
     const error = errorBox();
+    const csv = controls.find(([name, param]) => name === "statement" && param.type === "string");
+    const file = csv && input("", "", "file");
+    if (file) {
+      file.accept = ".csv,text/csv";
+      file.addEventListener("change", async () => {
+        try {
+          const selected = file.files[0];
+          if (!selected) return;
+          if (selected.size > 32768) throw new Error("CSV 不能超过 32 KiB。");
+          csv[2].value = await selected.text();
+          showError(error);
+        } catch (err) {
+          showError(error, err);
+        }
+      });
+    }
     const result = node("div", "form-stack");
+    const steps = node("div", "form-stack");
+    const detail = node("div", "form-stack");
+    let controller;
+    const stop = button("停止试运行", () => controller?.abort(), "small");
+    stop.hidden = true;
     const run = button("执行", async () => {
       run.disabled = true;
+      stop.hidden = !isFlow;
       run.textContent = "运行中…";
       showError(error);
       result.replaceChildren();
+      steps.replaceChildren();
+      detail.replaceChildren();
+      controller = new AbortController();
+      const cancel = () => controller?.abort();
+      dialog.addEventListener("close", cancel, { once: true });
       try {
         const args = Object.fromEntries(controls.map(([name, param, ctrl]) => [name, toolValue(ctrl.value, param.type)]));
-        showRunResult(result, await api("run", "POST", { config, name: entry.name, arguments: args }));
+        if (isFlow) {
+          detail.append(node("h3", "", "逐步调试"), steps);
+          onTrace?.(null);
+          const final = await streamDebug(config, entry.name, args, step => {
+            steps.append(traceStep(step, locate));
+            onTrace?.(step);
+          }, controller.signal);
+          showRunResult(result, final);
+          if (!final.result.error && final.result.stdout) {
+            result.append(button("下载输出", () => downloadText(entry.name + ".txt", final.result.stdout), "small"));
+          }
+        } else {
+          showRunResult(result, await api("run", "POST", { config, name: entry.name, arguments: args }));
+        }
       } catch (err) {
-        showError(error, localError(err));
+        showError(error, err.name === "AbortError" ? "试运行已取消。" : localError(err));
       } finally {
+        dialog.removeEventListener("close", cancel);
+        controller = null;
+        stop.hidden = true;
         run.disabled = false;
         run.textContent = "执行";
       }
     }, "primary");
     return node("div", "form-stack",
-      node("p", "", "试运行会实际启动所选程序，并显示本次耗时及输出。"),
+      file && field("从 CSV 文件读取对账单", file),
       ...controls.map(([name, param, control]) => field(name, control, param.description)),
-      node("div", "actions", run), error, result);
+      error, result, detail, node("div", "dialog-footer", stop, run));
   });
 }
 
@@ -559,6 +597,7 @@ function renderFlows() {
   const flows = state.config.flows;
   const create = () => editFlow(null);
   const head = heading("可视化编排", "把多个本机工具连成一个可调用的 MCP 工作流。",
+    button("工作流包", workflowPacks),
     button("管理全部模板与资源", () => openContextCatalog("flows")),
     flows.length ? button("载入示例", loadSample) : null, button("＋ 新建工作流", create, "primary"));
   const failure = errorBox();
@@ -568,7 +607,7 @@ function renderFlows() {
       button("新建工作流", create, "primary"), button("载入示例", loadSample)), failure);
     return;
   }
-  content.replaceChildren(head, node("div", "cards", ...flows.map(flow => toolCard(flow, true))), failure);
+  content.replaceChildren(head, ...entrySearch(flows, true), failure);
 }
 
 function editFlow(original) {
@@ -588,6 +627,8 @@ function renderFlowEditor() {
   name.readOnly = Boolean(editor.before);
   const description = input(flow.description, "说明工作流的用途");
   const timeout = input(flow.timeoutSeconds || "", "默认 120", "number");
+  const example = textarea(flow.example ? pretty(flow.example) : "", '{"text":"示例文本"}', 3, "code");
+  const trace = new Map();
   const mark = () => {
     editor.dirty = true;
     stack.querySelectorAll(".block-row").forEach((row, index) => {
@@ -624,7 +665,7 @@ function renderFlowEditor() {
       showError(errors, err);
     }
   }
-  [name, description, timeout].forEach(control => control.addEventListener("input", mark));
+  [name, description, timeout, example].forEach(control => control.addEventListener("input", mark));
   params.element.addEventListener("change", refreshInspector);
 
   function choose(index) {
@@ -920,6 +961,8 @@ function renderFlowEditor() {
       main.append(node("small", "", (index + 1) + " · " + blockLabel(step)),
         node("strong", "", blockTitle(step)), node("span", "block-data", blockData(step)));
       if (step.when) main.append(node("small", "block-gate", "当 " + step.when.step + " 为" + (step.when.pass ? "真" : "假")));
+      const lastRun = trace.get(step.id);
+      if (lastRun) main.append(node("small", "block-run " + lastRun.status, runStatus[lastRun.status] + " · " + lastRun.elapsedMs + " ms"));
       const up = button("↑", () => { reorder(index, index - 1); stack.querySelector(".selected .move-up")?.focus(); },
         "small move-up", "上移 " + step.id);
       const down = button("↓", () => { reorder(index, index + 1); stack.querySelector(".selected .move-down")?.focus(); },
@@ -967,12 +1010,24 @@ function renderFlowEditor() {
   const build = () => {
     update();
     checkIdentity(flow.name, flow.description);
+    if (example.value.trim()) flow.example = json(example.value);
+    else delete flow.example;
     if (!flow.steps.length) throw new Error("请至少放入一块积木。");
     return withEntry("flows", flow, editor.before);
   };
   const run = button("试运行", () => {
     try {
-      tryRun(build(), flow);
+      tryRun(build(), flow, id => {
+        const index = flow.steps.findIndex(step => step.id === id);
+        if (index >= 0) {
+          choose(index);
+          stack.querySelector(".block-row.selected")?.scrollIntoView({ block: "nearest" });
+        }
+      }, step => {
+        if (step) trace.set(step.id, step);
+        else trace.clear();
+        if (editor.mode === "blocks") drawBlocks();
+      });
     } catch (err) {
       showError(errors, err);
     }
@@ -997,7 +1052,8 @@ function renderFlowEditor() {
     node("summary", "", "工作流设置"),
     node("div", "form-stack flow-metadata",
       node("div", "grid-three", field("工作流名称", name), field("工作流说明", description), field("总超时秒数", timeout)),
-      node("details", "", node("summary", "", "工作流输入参数"), params.element)));
+      node("details", "", node("summary", "", "工作流输入参数"), params.element,
+        field("试运行示例参数（JSON）", example))));
   metadata.open = !editor.before;
   const arrange = button("自动排列", () => {
     flow.steps.forEach(step => delete step.position);
@@ -1723,18 +1779,18 @@ function editMySQLConnection(original, afterSave) {
   });
 }
 
-function editQuery(original, connectionName) {
+function editQuery(original, connectionName, preset) {
   const connections = state.config.mysql || [];
   if (connections.length === 0) {
-    editMySQLConnection(null, name => editQuery(null, name));
+    editMySQLConnection(null, name => editQuery(null, name, preset));
     return;
   }
   openDialog(original ? "编辑 MySQL 查询" : "添加 MySQL 查询", () => {
-    const name = input(original?.name, "如 query_order");
+    const name = input(original?.name || preset?.name, "如 query_order");
     name.readOnly = Boolean(original);
-    const description = input(original?.description, "如 按订单号查金额");
+    const description = input(original?.description || preset?.description, "如 按订单号查金额");
     const connection = select(connections.map(c => [c.name, c.name]), original?.connection || connectionName || connections[0].name);
-    const sql = textarea(original?.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
+    const sql = textarea(original?.sql || preset?.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
     sql.spellcheck = false;
     const order = input((original?.bind || []).join(", "), "如 order_id, status");
     const parameters = parameterEditor(original?.inputs);

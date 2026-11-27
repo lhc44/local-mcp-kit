@@ -71,9 +71,15 @@ func definition(name, description string, inputs map[string]Parameter) toolDefin
 func (c Catalog) definitions() []toolDefinition {
 	list := make([]toolDefinition, 0, len(c.tools)+len(c.flows))
 	for _, tool := range c.config.Tools {
+		if tool.LocalOnly {
+			continue
+		}
 		list = append(list, definition(tool.Name, tool.Description, tool.Inputs))
 	}
 	for _, flow := range c.config.Flows {
+		if flow.LocalOnly {
+			continue
+		}
 		list = append(list, definition(flow.Name, flow.Description, flow.Inputs))
 	}
 	slices.SortFunc(list, func(a, b toolDefinition) int {
@@ -245,6 +251,9 @@ func (s *mcpSession) receive(line []byte) {
 	}
 	catalog := newCatalog(cfg, s.catalogPath)
 	var result map[string]any
+	cfg.Prompts = slices.DeleteFunc(slices.Clone(cfg.Prompts), func(prompt Prompt) bool {
+		return prompt.Tool != "" && !catalog.published(prompt.Tool)
+	})
 	switch req.Method {
 	case "tools/list":
 		result = map[string]any{"tools": catalog.definitions()}
@@ -309,7 +318,7 @@ func (s *mcpSession) notification(req rpcRequest) {
 func (s *mcpSession) call(catalog Catalog, id json.RawMessage, key string, params map[string]json.RawMessage, modern bool) {
 	var name string
 	var args map[string]json.RawMessage
-	if json.Unmarshal(params["name"], &name) != nil || !catalog.contains(name) {
+	if json.Unmarshal(params["name"], &name) != nil || !catalog.published(name) {
 		s.replyError(id, -32602, "Unknown or missing tool name")
 		return
 	}
@@ -333,7 +342,7 @@ func (s *mcpSession) call(catalog Catalog, id json.RawMessage, key string, param
 	go func() {
 		defer s.workers.Done()
 		defer cancel()
-		result := catalog.call(ctx, name, args)
+		result := catalog.call(withRunOptions(ctx, runOptions{source: "mcp"}), name, args)
 		s.pendingMu.Lock()
 		cancelled := call.cancelled
 		delete(s.pending, key)

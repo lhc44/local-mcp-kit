@@ -254,3 +254,12 @@ kbd { font-family: var(--mono); color: var(--accent); border: 1px solid var(--li
 }
 
 .tag.mysql { color: #244c75; background: #e7f1fc; }
+
+.trace-step { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.trace-step summary code { margin-right: 10px; overflow-wrap: anywhere; }
+.trace-step summary span { color: var(--muted); font-size: 12px; }
+.trace-step > .form-stack { margin-top: 10px; }
+.pack-command summary { overflow-wrap: anywhere; }
+#content[data-view="flows"] { display: flex; flex-direction: column; overflow: hidden; }
+.block-select .block-run { font-weight: 700; }
+.block-select .block-run.failed { color: var(--danger); }

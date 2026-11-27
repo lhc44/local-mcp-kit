@@ -40,7 +40,7 @@ func (c Condition) validate(scope bindingScope) error {
 	return nil
 }
 
-func (c Condition) run(values flowValues) (Result, bool) {
+func (c Condition) run(values flowValues, trace *StepTrace) (Result, bool) {
 	left, err := conditionValue(c.Left, c.Type, values)
 	if err != nil {
 		return failure(fmt.Errorf("left operand: %w", err)), false
@@ -48,6 +48,9 @@ func (c Condition) run(values flowValues) (Result, bool) {
 	right, err := conditionValue(c.Right, c.Type, values)
 	if err != nil {
 		return failure(fmt.Errorf("right operand: %w", err)), false
+	}
+	if trace != nil {
+		trace.Input = traceJSON(map[string]string{"left": left, "right": right, "operator": c.Op})
 	}
 	order := strings.Compare(left, right)
 	if c.Type == "integer" || c.Type == "number" {

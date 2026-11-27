@@ -54,6 +54,7 @@ jobs:
             CGO_ENABLED=0 go build -trimpath -o "$exe" .
           fi
           python tests/smoke.py "$exe" dist/word-count.jar
+          python tests/pack_smoke.py "$exe"
 
       - name: Test desktop window and tray lifecycle
         if: runner.os == 'Windows'
@@ -75,8 +76,10 @@ jobs:
           done
           docker exec -i local-mcp-kit-db mysql -uroot -pci-fixture-root-password <<'SQL'
           CREATE DATABASE orders_test;
-          CREATE TABLE orders_test.orders (id INT PRIMARY KEY, total_cents INT NOT NULL);
-          INSERT INTO orders_test.orders VALUES (1, 1299), (2, 999);
+          CREATE TABLE orders_test.orders (id INT PRIMARY KEY, total_cents INT NOT NULL,
+            order_id VARCHAR(20) AS (CAST(id AS CHAR(20))) STORED,
+            amount_cents INT AS (total_cents) STORED);
+          INSERT INTO orders_test.orders (id, total_cents) VALUES (1, 1299), (2, 999);
           CREATE USER 'fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
           GRANT SELECT ON orders_test.* TO 'fixture_reader'@'%';
           SQL

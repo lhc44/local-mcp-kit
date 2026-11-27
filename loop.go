@@ -75,7 +75,7 @@ func (loop Loop) values(raw json.RawMessage, kind string) ([]json.RawMessage, er
 	return items, nil
 }
 
-func (loop Loop) run(ctx context.Context, catalog Catalog, tool Tool, values flowValues, bound map[string]json.RawMessage) Result {
+func (loop Loop) run(ctx context.Context, catalog Catalog, tool Tool, values flowValues, bound map[string]json.RawMessage, trace *StepTrace) Result {
 	source := bytes.TrimSpace(loop.Items)
 	raw, err := values.resolve(source)
 	if err != nil {
@@ -97,6 +97,10 @@ func (loop Loop) run(ctx context.Context, catalog Catalog, tool Tool, values flo
 	items, err := loop.values(raw, tool.Inputs[loop.Input].Type)
 	if err != nil {
 		return failure(err)
+	}
+	if trace != nil {
+		trace.Input = traceJSON(map[string]any{"parameters": bound, "items": items, "input": loop.Input})
+		trace.Reason = fmt.Sprintf("%d items", len(items))
 	}
 	var output bytes.Buffer
 	output.WriteString("[")

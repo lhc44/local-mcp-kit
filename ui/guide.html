@@ -15,7 +15,7 @@
     </header>
     <nav class="guide-nav" aria-label="手册目录">
       <a href="#first">快速开始</a><a href="#command">命令和路径</a><a href="#runtimes">Python 与 JAR</a>
-      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#mysql">MySQL 与判断</a><a href="#loop">积木、变量与循环</a><a href="#context">模板与资源</a><a href="#workspace">便携工作区</a><a href="#trouble">常见问题</a>
+      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#packs">工作流包与调试</a><a href="#mysql">MySQL 与判断</a><a href="#loop">积木、变量与循环</a><a href="#context">模板与资源</a><a href="#workspace">便携工作区</a><a href="#trouble">常见问题</a>
     </nav>
     <section class="panel panel-pad form-stack" id="first">
       <h2>先注册一个固定命令</h2>
@@ -68,6 +68,15 @@ json
         <li>打开「客户端接入」，复制对应的 stdio 配置。两端应使用同一个配置文件。客户端若仍显示旧的清单，刷新 MCP 或重连。</li>
       </ol>
       <p>在工作台按 <kbd>/</kbd> 可手动选中工具或工作流执行。兼容的 CodeBuddy CLI 可从斜杠菜单选择已注册的提示模板。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="packs">
+      <h2>试跑和分享工作流</h2>
+      <ol>
+        <li>打开「可视化编排 → 工作流包」，导入离线订单对账示例。点「试运行 → 执行」可直接看报告，也可以上传自己的 UTF-8 CSV。</li>
+        <li>在试运行里展开每块积木查看输入、输出和失败原因，可以点「定位积木」返回编辑器修改。</li>
+        <li>在工作流列表点「导出包」。导入其他人的包时可以先看会使用的命令、附带文件和依赖，再确认导入。MySQL 版需选择本机连接。</li>
+        <li>在「分组与发布」编辑标签、隐藏 MCP 入口，或按需开启参数与输出留存。「运行记录」可查看历史运行摘要。</li>
+      </ol>
     </section>
     <section class="panel panel-pad form-stack" id="mysql">
       <h2>连接 MySQL，按查询结果判断</h2>

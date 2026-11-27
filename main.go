@@ -37,6 +37,9 @@ Usage: local-mcp-kit [--config FILE] COMMAND
   run NAME [--input FILE|-]             Run with a JSON object from file or stdin
   /NAME [--input FILE|-]                Run a named tool or workflow directly
   stats                                Print local invocation statistics as JSON
+  history                              Print recent workflow runs
+  dependencies                         Check tool dependencies and print JSON
+  pack sample|export|inspect|import     Work with portable workflow packages
   client codex|codebuddy               Print config for an MCP client
   serve                                Start the stdio MCP server
   version                              Print the version
@@ -143,6 +146,26 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 			return errors.New("usage: client codex|codebuddy")
 		}
 		return clientConfig(path, args[0], out)
+	case "pack":
+		return packCLI(path, args, in, out)
+	case "history":
+		if len(args) != 0 {
+			return errors.New("usage: history")
+		}
+		runs, err := loadHistory(path + ".history.json")
+		if err != nil {
+			return err
+		}
+		return writeJSON(out, runs, true)
+	case "dependencies":
+		if len(args) != 0 {
+			return errors.New("usage: dependencies")
+		}
+		cfg, err := loadConfig(path, true)
+		if err != nil {
+			return err
+		}
+		return writeJSON(out, newCatalog(cfg, path).dependencies(), true)
 	case "stats":
 		if len(args) != 0 {
 			return errors.New("usage: stats")
@@ -328,6 +351,7 @@ func addTool(path string, args []string, out, stderr io.Writer) error {
 			cfg.Tools = append(cfg.Tools, tool)
 		case *replace:
 			tool.Resources = cfg.Tools[index].Resources
+			tool.EntryOptions = cfg.Tools[index].EntryOptions
 			cfg.Tools[index] = tool
 		default:
 			return fmt.Errorf("tool %q already exists; use --replace to update it", tool.Name)
@@ -422,16 +446,9 @@ func removeEntry(path, name string, out io.Writer) error {
 
 func checkCatalog(c Catalog, path string, out io.Writer) error {
 	var problems []error
-	for _, tool := range c.config.Tools {
-		if tool.Kind == "mysql" {
-			continue
-		}
-		if _, _, err := tool.launcher(c.base); err != nil {
-			problems = append(problems, fmt.Errorf("%s: %w", tool.Name, err))
-		}
-		dir := resolvePath(c.base, tool.Cwd)
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			problems = append(problems, fmt.Errorf("%s: working directory unavailable: %s", tool.Name, dir))
+	for _, dependency := range c.dependencies() {
+		if dependency.Problem != "" {
+			problems = append(problems, fmt.Errorf("%s: %s", dependency.Name, dependency.Problem))
 		}
 	}
 	if err := errors.Join(problems...); err != nil {

@@ -61,6 +61,16 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ)
     env.pop("MCP_KIT_MYSQL_TEST_PASSWORD", None)
     assert "missing password environment variable" in run("read_order", 1, success=False, env=env)["error"]
+    package = subprocess.check_output([exe, "pack", "sample", "mysql"], text=True, encoding="utf-8")
+    assert "passwordEnv" not in package
+    subprocess.run([exe, "--config", str(path), "pack", "import", "-", "orders=orders_test"],
+                   input=package, stdout=subprocess.PIPE, check=True, text=True, encoding="utf-8")
+    sample = subprocess.check_output([exe, "--config", str(path), "run", "order_reconcile_mysql", "--input", "-"],
+                                     input=json.dumps({"statement": "order_id,amount_cents\n1,1299\n2,1099\n999,400\n"}),
+                                     text=True, encoding="utf-8", timeout=20)
+    report = json.loads(json.loads(sample)["stdout"])
+    assert report["matched"] == 1
+    assert [item["status"] for item in report["differences"]] == ["amount_mismatch", "missing"]
     config["tools"][0]["sql"] = "WITH ids AS (SELECT 1 AS id) UPDATE orders SET total_cents = 1 WHERE id = (SELECT id FROM ids)"
     config["tools"][0].pop("inputs")
     config["tools"][0].pop("bind")

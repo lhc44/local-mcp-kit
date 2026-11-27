@@ -153,12 +153,22 @@ func executableReference(base, name string) string {
 }
 
 func (tool Tool) launcher(base string) (string, []string, error) {
+	return tool.launcherWithFiles(base, func(string) bool { return false })
+}
+
+func (tool Tool) launcherWithFiles(base string, bundled func(string) bool) (string, []string, error) {
 	command := tool.Target
+	if tool.Kind == "cli" && command == kitExecutable {
+		exe, err := os.Executable()
+		return exe, nil, err
+	}
 	var prefix []string
 	if tool.Kind != "cli" {
 		target := resolvePath(base, tool.Target)
-		if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
-			return "", nil, fmt.Errorf("target file is unavailable: %s", target)
+		if !bundled(target) {
+			if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
+				return "", nil, fmt.Errorf("target file is unavailable: %s", target)
+			}
 		}
 		command = tool.Runtime
 		switch tool.Kind {
@@ -174,9 +184,13 @@ func (tool Tool) launcher(base string) (string, []string, error) {
 			prefix = []string{"-Dfile.encoding=UTF-8", "-jar", javaArchivePath(target)}
 		}
 	}
-	executable, err := exec.LookPath(executableReference(base, command))
-	if err != nil {
-		return "", nil, fmt.Errorf("find executable %q: %w", command, err)
+	executable := executableReference(base, command)
+	if !bundled(executable) {
+		found, err := exec.LookPath(executable)
+		if err != nil {
+			return "", nil, fmt.Errorf("find executable %q: %w", command, err)
+		}
+		executable = found
 	}
 	if runtime.GOOS == "windows" {
 		switch strings.ToLower(filepath.Ext(executable)) {
@@ -244,7 +258,7 @@ func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawM
 	return result
 }
 
-func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.RawMessage) Result {
+func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.RawMessage, observe func(StepTrace)) Result {
 	if _, err := validateArguments(args, flow.Inputs); err != nil {
 		return failure(err)
 	}
@@ -261,15 +275,44 @@ func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.
 	for _, step := range flow.Steps {
 		if step.When != nil && passed[step.When.Step] != step.When.Pass {
 			skipped = append(skipped, step.ID)
+			if observe != nil {
+				trace := traceForStep(step)
+				trace.Status = "skipped"
+				trace.Reason = fmt.Sprintf("%s = %t", step.When.Step, passed[step.When.Step])
+				observe(trace)
+			}
 			continue
 		}
+		var trace *StepTrace
+		started := time.Now()
+		if observe != nil {
+			item := traceForStep(step)
+			trace = &item
+		}
 		switch {
+		case ctx.Err() != nil:
+			result = failure(ctx.Err())
 		case step.Condition != nil:
-			result, passed[step.ID] = step.Condition.run(values)
+			result, passed[step.ID] = step.Condition.run(values, trace)
 		case step.Assign != nil:
+			if trace != nil {
+				trace.Variable, trace.Before = step.Assign.Variable, clipTrace(string(values.variables[step.Assign.Variable]))
+			}
 			result = step.Assign.run(values, flow.Variables[step.Assign.Variable].Type)
+			if trace != nil && result.Error == "" {
+				trace.Input, trace.After = clipTrace(result.Stdout), clipTrace(result.Stdout)
+			}
 		default:
-			result = runFlowTool(ctx, catalog, step, values)
+			result = runFlowTool(ctx, catalog, step, values, trace)
+		}
+		if trace != nil {
+			trace.Status = "success"
+			trace.ElapsedMS = time.Since(started).Milliseconds()
+			trace.Output, trace.ErrorOutput = clipTrace(result.Stdout), clipTrace(result.Stderr)
+			if result.Error != "" {
+				trace.Status, trace.Reason = "failed", clipTrace(result.Error)
+			}
+			observe(*trace)
 		}
 		if result.Error != "" {
 			result.Failed, result.Steps, result.Skipped = step.ID, completed, skipped
@@ -282,7 +325,20 @@ func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.
 	return result
 }
 
-func runFlowTool(ctx context.Context, catalog Catalog, step Step, values flowValues) Result {
+func traceForStep(step Step) StepTrace {
+	kind := "tool"
+	switch {
+	case step.Condition != nil:
+		kind = "condition"
+	case step.Assign != nil:
+		kind = "assignment"
+	case step.Loop != nil:
+		kind = "loop"
+	}
+	return StepTrace{ID: step.ID, Kind: kind, Tool: step.Tool}
+}
+
+func runFlowTool(ctx context.Context, catalog Catalog, step Step, values flowValues, trace *StepTrace) Result {
 	bound := make(map[string]json.RawMessage)
 	for name, raw := range step.With {
 		value, err := values.resolve(raw)
@@ -291,9 +347,12 @@ func runFlowTool(ctx context.Context, catalog Catalog, step Step, values flowVal
 		}
 		bound[name] = value
 	}
+	if trace != nil {
+		trace.Input = traceJSON(bound)
+	}
 	tool := catalog.tools[step.Tool]
 	if step.Loop != nil {
-		return step.Loop.run(ctx, catalog, tool, values, bound)
+		return step.Loop.run(ctx, catalog, tool, values, bound, trace)
 	}
 	return catalog.runTool(ctx, tool, bound)
 }
@@ -385,7 +444,38 @@ func (c Catalog) call(ctx context.Context, name string, args map[string]json.Raw
 	if tool, ok := c.tools[name]; ok {
 		result = c.runTool(ctx, tool, args)
 	} else if flow, ok := c.flows[name]; ok {
-		result = flow.run(ctx, c, args)
+		options, _ := ctx.Value(runOptionsKey{}).(runOptions)
+		source := options.source
+		if source == "" {
+			source = "cli"
+		}
+		record := RunRecord{Name: name, At: started.UTC(), Source: source, Revision: catalogRevision(c.config)}
+		var observe func(StepTrace)
+		if flow.SaveDetails || options.debug {
+			observe = func(step StepTrace) {
+				if flow.SaveDetails {
+					record.Trace = append(record.Trace, step)
+				}
+				if options.observe != nil {
+					options.observe(step)
+				}
+			}
+		}
+		result = flow.run(ctx, c, args, observe)
+		record.ElapsedMS, record.Status, record.Failed = time.Since(started).Milliseconds(), "success", result.Failed
+		if result.Error != "" {
+			record.Status = "failed"
+		}
+		if ctx.Err() != nil && result.Error != "" {
+			record.Status = "cancelled"
+		}
+		if flow.SaveDetails {
+			record.Arguments, record.Output = traceJSON(args), clipTrace(result.Stdout)
+			record.ErrorOutput = clipTrace(strings.TrimSpace(result.Error + "\n" + result.Stderr))
+		}
+		if err := recordRun(c.path, record); err != nil {
+			fmt.Fprintf(os.Stderr, "Local MCP Kit: cannot record workflow history: %v\n", err)
+		}
 	} else {
 		return failure(fmt.Errorf("unknown tool %q", name))
 	}
@@ -402,6 +492,16 @@ func (c Catalog) runTool(ctx context.Context, tool Tool, args map[string]json.Ra
 		return tool.runMySQL(ctx, c.path, c.mysql[tool.Connection], args)
 	}
 	return tool.run(ctx, c.base, args)
+}
+
+func (c Catalog) published(name string) bool {
+	if tool, ok := c.tools[name]; ok {
+		return !tool.LocalOnly
+	}
+	if flow, ok := c.flows[name]; ok {
+		return !flow.LocalOnly
+	}
+	return false
 }
 
 func (c Catalog) contains(name string) bool {

@@ -29,7 +29,28 @@ type Parameter struct {
 	Description string `json:"description,omitempty"`
 }
 
+type EntryOptions struct {
+	Group     string   `json:"group,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	LocalOnly bool     `json:"localOnly,omitempty"`
+}
+
+func (entry EntryOptions) validate() error {
+	if len(entry.Group) > 128 || len(entry.Tags) > 12 {
+		return errors.New("a group is limited to 128 bytes and an entry to 12 tags")
+	}
+	seen := make(map[string]bool)
+	for _, tag := range entry.Tags {
+		if strings.TrimSpace(tag) == "" || len(tag) > 64 || seen[tag] {
+			return fmt.Errorf("invalid or duplicate tag %q", tag)
+		}
+		seen[tag] = true
+	}
+	return nil
+}
+
 type Tool struct {
+	EntryOptions
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
 	Inputs      map[string]Parameter `json:"inputs,omitempty"`
@@ -48,13 +69,16 @@ type Tool struct {
 }
 
 type Flow struct {
-	Name        string               `json:"name"`
-	Description string               `json:"description"`
-	Inputs      map[string]Parameter `json:"inputs,omitempty"`
-	Variables   map[string]Parameter `json:"variables,omitempty"`
-	Steps       []Step               `json:"steps"`
-	Timeout     int                  `json:"timeoutSeconds,omitempty"`
-	Resources   []string             `json:"resources,omitempty"`
+	EntryOptions
+	SaveDetails bool                       `json:"saveDetails,omitempty"`
+	Example     map[string]json.RawMessage `json:"example,omitempty"`
+	Name        string                     `json:"name"`
+	Description string                     `json:"description"`
+	Inputs      map[string]Parameter       `json:"inputs,omitempty"`
+	Variables   map[string]Parameter       `json:"variables,omitempty"`
+	Steps       []Step                     `json:"steps"`
+	Timeout     int                        `json:"timeoutSeconds,omitempty"`
+	Resources   []string                   `json:"resources,omitempty"`
 }
 
 type Step struct {
@@ -239,6 +263,9 @@ func validateEntry(name, description string, inputs map[string]Parameter, seen m
 }
 
 func (tool Tool) validate() error {
+	if err := tool.EntryOptions.validate(); err != nil {
+		return err
+	}
 	if tool.Kind == "mysql" {
 		return tool.validateMySQL()
 	}
@@ -297,6 +324,14 @@ type bindingScope struct {
 }
 
 func (flow Flow) validate(tools map[string]Tool) error {
+	if err := flow.EntryOptions.validate(); err != nil {
+		return err
+	}
+	if flow.Example != nil {
+		if _, err := validateArguments(flow.Example, flow.Inputs); err != nil {
+			return fmt.Errorf("workflow example: %w", err)
+		}
+	}
 	if err := validateTimeout(flow.Timeout); err != nil {
 		return err
 	}

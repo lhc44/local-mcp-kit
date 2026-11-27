@@ -1,0 +1,341 @@
+"use strict";
+
+function entrySearch(items, isFlow) {
+  const search = input("", "搜索名称、用途、分组或标签", "search");
+  search.setAttribute("aria-label", isFlow ? "搜索工作流" : "搜索工具");
+  const type = select([["", "全部类型"], ...Object.entries(kindNames).filter(([key]) => key !== "flow")], "");
+  type.setAttribute("aria-label", "工具类型");
+  const groups = [...new Set(items.map(item => item.group).filter(Boolean))].sort();
+  const group = select([["", "全部分组"], ["ungrouped", "未分组"], ...groups.map(value => ["group:" + value, value])], "");
+  group.setAttribute("aria-label", "按分组筛选");
+  const exposure = select([["", "全部发布状态"], ["published", "已发布到 MCP"], ["local", "仅本机"]], "");
+  exposure.setAttribute("aria-label", "发布状态");
+  const count = node("small", "subtle");
+  count.setAttribute("role", "status");
+  const list = node("div", "cards tool-list");
+  function show() {
+    const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const match = items.filter(item => {
+      const text = [item.name, item.description, item.group, ...(item.tags || [])].join(" ").toLowerCase();
+      return words.every(word => text.includes(word)) &&
+        (isFlow || !type.value || item.kind === type.value) &&
+        (!group.value || (item.group ? "group:" + item.group : "ungrouped") === group.value) &&
+        (!exposure.value || (item.localOnly ? "local" : "published") === exposure.value);
+    });
+    count.textContent = match.length + (isFlow ? " 个工作流" : " 个工具");
+    list.replaceChildren(...(match.length ? match.map(item => toolCard(item, isFlow)) : [node("p", "", "没有匹配的条目。")]));
+  }
+  search.addEventListener("input", show);
+  for (const control of [type, group, exposure]) control.addEventListener("change", show);
+  show();
+  return [node("div", "toolbar", node("div", "", search), !isFlow && node("div", "", type),
+    node("div", "", group), node("div", "", exposure), count), list];
+}
+
+function entrySettings(entry, isFlow) {
+  openDialog(entry.name + " · 分组与发布", () => {
+    const group = input(entry.group || "", "如 订单、开发工具");
+    const tags = input((entry.tags || []).join(", "), "多个标签用逗号分隔");
+    const local = input("", "", "checkbox");
+    local.checked = Boolean(entry.localOnly);
+    const saveDetails = input("", "", "checkbox");
+    saveDetails.checked = Boolean(entry.saveDetails);
+    const example = textarea(entry.example ? pretty(entry.example) : "", '{"statement":"示例文本"}', 4, "code");
+    const error = errorBox();
+    const commit = button("保存设置", async () => {
+      commit.disabled = true;
+      try {
+        const updated = { ...entry, group: group.value.trim(),
+          tags: [...new Set(tags.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))],
+          localOnly: local.checked };
+        if (isFlow) {
+          updated.saveDetails = saveDetails.checked;
+          if (example.value.trim()) updated.example = json(example.value);
+          else delete updated.example;
+        }
+        await save(withEntry(keyForEntry(isFlow), updated, entry.name));
+        dialog.close();
+        render();
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        commit.disabled = false;
+      }
+    }, "primary");
+    return node("div", "form-stack",
+      node("div", "grid-two", field("分组", group), field("标签", tags)),
+      node("label", "actions", local, "仅本机使用，从 MCP 清单与调用入口隐藏"),
+      isFlow && node("label", "actions", saveDetails, "保留本工作流的参数、输出和逐步详情"),
+      isFlow && field("试运行示例参数（JSON）", example, "留空则不预填。导出工作流包会携带这里填写的示例。"),
+      error, node("div", "dialog-footer", button("取消", () => dialog.close()), commit));
+  });
+}
+
+function dependenciesDialog() {
+  openDialog("依赖检查", () => {
+    const body = node("div", "form-stack", node("p", "", "正在检查…"));
+    api("dependencies").then(items => {
+      body.replaceChildren(node("p", "", "启动前检查程序、运行时和工作目录。MySQL 连通性可在「开发连接」测试。"),
+        ...items.map(item => node("div", "context-row", node("code", "", item.name),
+          node("span", item.problem ? "error" : "notice", item.problem || (item.kind === "mysql" ? "已绑定 " + item.connection : "已找到依赖")))));
+    }).catch(err => body.replaceChildren(node("p", "error", localError(err))));
+    return body;
+  });
+}
+
+function toolPresets() {
+  const presets = [
+    ["PowerShell 版本", { name: "powershell_version", description: "查看 PowerShell 版本", kind: "cli",
+      target: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"] }],
+    ["Python 脚本", { name: "python_script", description: "运行本地 Python 脚本", kind: "python", target: "" }],
+    ["可执行 JAR", { name: "java_jar", description: "运行本地 Java JAR", kind: "jar", target: "" }],
+    ["MySQL 连通测试查询", { name: "mysql_select_one", description: "检查 MySQL 查询能否执行", sql: "SELECT 1 AS connected" }],
+  ];
+  openDialog("工具预设", () => node("div", "form-stack", ...presets.map(([label, entry]) =>
+    node("div", "context-row", node("div", "", node("strong", "", label), node("p", "", entry.description)),
+      button("使用", () => entry.kind ? editTool(null, entry) : editQuery(null, undefined, entry), "small", "使用 " + label)))));
+}
+
+function downloadText(name, value, type = "text/plain;charset=utf-8") {
+  const url = URL.createObjectURL(new Blob([value], { type }));
+  const link = node("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function packAssets(files) {
+  if (files.length > 32) throw new Error("一个包最多附带 32 个文件。");
+  let total = 0;
+  const items = {};
+  for (const file of files) {
+    total += file.size;
+    if (total > 12 * 1024 * 1024) throw new Error("附带文件总计不能超过 12 MiB。");
+    if (Object.hasOwn(items, file.name)) throw new Error("存在重名的附带文件。");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 8192) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+    }
+    Object.defineProperty(items, file.name, { value: btoa(chunks.join("")), enumerable: true });
+  }
+  return items;
+}
+
+function exportWorkflowPack(entry) {
+  openDialog("导出工作流包", () => {
+    const files = input("", "", "file");
+    files.multiple = true;
+    const error = errorBox();
+    const commit = button("导出 " + entry.name, async () => {
+      commit.disabled = true;
+      try {
+        const pack = await api("packs/export", "POST", { flow: entry.name, files: await packAssets(files.files) });
+        downloadText(entry.name + ".mcpkit.json", pretty(pack) + "\n", "application/json");
+        dialog.close();
+        toast("工作流包已导出。");
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        commit.disabled = false;
+      }
+    }, "primary");
+    return node("div", "form-stack",
+      node("p", "", "包内包含此流程使用的工具、Python 脚本或 JAR、提示模板、资源及示例参数。MySQL 连接需在导入时重新绑定。"),
+      field("附加文件", files, "可加入被脚本读取的本地文件。导入会将这些文件放在同一个目录。"),
+      error, node("div", "dialog-footer", button("取消", () => dialog.close()), commit));
+  });
+}
+
+function workflowPacks() {
+  openDialog("工作流包", () => {
+    const files = input("", "", "file");
+    files.accept = ".json,application/json";
+    const error = errorBox();
+    const preview = async source => {
+      showError(error);
+      try {
+        let pack;
+        if (source) {
+          pack = await api("packs/sample" + (source === "mysql" ? "?source=mysql" : ""));
+        } else {
+          const file = files.files[0];
+          if (!file) return;
+          if (file.size > 20 * 1024 * 1024) throw new Error("工作流包不能超过 20 MiB。");
+          pack = json(await file.text());
+        }
+        await previewWorkflowPack(pack);
+      } catch (err) {
+        showError(error, localError(err));
+      }
+    };
+    files.addEventListener("change", () => void preview(""));
+    return node("div", "form-stack",
+      field("导入 .mcpkit.json 文件", files),
+      node("div", "context-row", node("div", "", node("strong", "", "离线订单对账"),
+        node("p", "", "用自带账本试跑，结果包含一笔金额差异和一笔缺失订单。")),
+        button("预览离线示例", () => preview("offline"), "small")),
+      node("div", "context-row", node("div", "", node("strong", "", "MySQL 订单对账"),
+        node("p", "", "使用现有本机连接，查询 orders 表。")),
+        button("预览 MySQL 版", () => preview("mysql"), "small")), error);
+  });
+}
+
+async function previewWorkflowPack(pack) {
+  const revision = state.revision;
+  const bindings = { connections: {}, tools: {} };
+  const first = await api("packs/preview", "POST", { pack, bindings });
+  openDialog("导入预览 · " + first.flow, () => {
+    const report = node("div", "form-stack");
+    const error = errorBox();
+    const connections = node("div", "form-stack");
+    const paths = node("details", "", node("summary", "", "调整本机程序、运行时或工作目录"));
+    let checkID = 0;
+    const commit = button("导入工作流", async () => {
+      commit.disabled = true;
+      try {
+        const result = await api("packs/import", "POST", { pack, bindings, revision });
+        updateSnapshot(result);
+        dialog.close();
+        editFlow(state.config.flows.find(flow => flow.name === result.flow));
+        toast("工作流已导入，可试运行。");
+      } catch (err) {
+        showError(error, localError(err));
+        commit.disabled = false;
+      }
+    }, "primary");
+    function draw(plan) {
+      const names = plan.files || [];
+      const conflicts = plan.conflicts || [];
+      const issues = plan.tools.filter(item => item.problem).length;
+      commit.disabled = conflicts.length > 0 || (plan.connections || []).some(slot => !bindings.connections[slot]);
+      report.replaceChildren(
+        node("p", "", plan.description),
+        node("ol", "pack-order", ...(plan.steps || []).map(step =>
+          node("li", "", node("code", "", step.id), step.tool && " · " + step.tool))),
+        conflicts.length ? node("p", "error", "存在同名且内容不同的条目：" + conflicts.join("、")) : null,
+        issues ? node("p", "notice", "有 " + issues + " 项依赖待配置。导入后可在工具库修改。") : null,
+        names.length ? node("p", "subtle", "附带文件 " + names.join("、")) : null,
+        ...plan.tools.map(item => node("details", "binding pack-command",
+          node("summary", "", item.name + (item.problem ? " · 待配置" : "")),
+          item.problem && node("p", "error", item.problem),
+          item.command && node("pre", "", pretty(item.command)),
+          item.cwd && node("p", "subtle", "工作目录 " + item.cwd),
+          item.stdin && node("pre", "", "标准输入\n" + item.stdin),
+          item.sql && node("pre", "", item.sql))));
+    }
+    async function recheck() {
+      const job = ++checkID;
+      commit.disabled = true;
+      showError(error);
+      try {
+        const plan = await api("packs/preview", "POST", { pack, bindings });
+        if (job === checkID) draw(plan);
+      } catch (err) {
+        if (job === checkID) showError(error, localError(err));
+      }
+    }
+    for (const slot of first.connections || []) {
+      const selection = select([["", "选择本机连接"], ...(state.config.mysql || []).map(connection => [connection.name, connection.name])], "");
+      onChange(selection, value => {
+        bindings.connections[slot] = value;
+        void recheck();
+      }, "change");
+      connections.append(field("MySQL 连接 " + slot, selection));
+    }
+    for (const tool of pack.catalog.tools.filter(item => item.kind !== "mysql")) {
+      const controls = [["target", "程序或脚本"], ["runtime", "解释器"], ["cwd", "工作目录"]]
+        .filter(([key]) => key !== "runtime" || tool.kind !== "cli").map(([key, label]) => {
+          const control = input("", tool[key] || "保留包内设置");
+          control.addEventListener("input", () => {
+            bindings.tools[tool.name] ||= {};
+            if (control.value.trim()) bindings.tools[tool.name][key] = control.value.trim();
+            else delete bindings.tools[tool.name][key];
+            checkID++;
+            commit.disabled = true;
+          });
+          return field(label, control);
+        });
+      paths.append(node("div", "form-stack", node("h3", "", tool.name), node("div", "grid-three", ...controls)));
+    }
+    draw(first);
+    return node("div", "form-stack",
+      node("p", "notice", "导入会登记以下命令与文件。你可以先展开检查，运行时才会执行。"),
+      connections, paths, report, error,
+      node("div", "dialog-footer", button("返回", workflowPacks), button("重新检查", recheck), commit));
+  });
+}
+
+const runStatus = { success: "成功", failed: "失败", skipped: "跳过", cancelled: "取消" };
+
+function traceStep(step, locate) {
+  const detail = node("details", "trace-step", node("summary", "",
+    node("code", "", step.id), node("span", "", (runStatus[step.status] || step.status) + " · " + step.elapsedMs + " ms")));
+  detail.append(node("div", "form-stack",
+    step.tool ? node("p", "", "工具 " + step.tool) : "",
+    step.reason ? node("p", step.status === "failed" ? "error" : "subtle", step.reason) : "",
+    step.input ? node("pre", "", "输入\n" + step.input) : "",
+    step.variable ? node("pre", "", "$" + step.variable + "  " + step.before + " → " + (step.after || "赋值失败")) : "",
+    step.output ? node("pre", "", "输出\n" + step.output) : "",
+    step.errorOutput ? node("pre", "", "标准错误\n" + step.errorOutput) : "",
+    locate && button("定位积木", () => { dialog.close(); locate(step.id); }, "small")));
+  if (step.status === "failed") detail.open = true;
+  return detail;
+}
+
+async function streamDebug(config, name, args, onStep, signal) {
+  const response = await fetch("/api/run", {
+    method: "POST", signal,
+    headers: { "X-Local-MCP-Key": sessionKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ config, name, arguments: args, debug: true }),
+  });
+  if (!response.ok) throw new Error(json(await response.text()).error || "试运行失败");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", result;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split;
+      while ((split = buffer.indexOf("\n")) >= 0) {
+        const event = json(buffer.slice(0, split));
+        buffer = buffer.slice(split + 1);
+        if (event.step) onStep(event.step);
+        if (event.result) result = event;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (!result) throw new Error("试运行连接提前结束。");
+  return result;
+}
+
+function renderHistory() {
+  const list = node("div", "form-stack", node("p", "", "正在读取运行记录…"));
+  content.replaceChildren(heading("运行记录", "查看最近的工作流执行结果与失败步骤。", button("刷新", renderHistory)), list);
+  api("history").then(runs => {
+    if (!runs.length) {
+      list.replaceChildren(empty("◷", "还没有运行记录", "试运行或从 MCP 调用一条工作流，即可在这里查看。"));
+      return;
+    }
+    list.replaceChildren(...runs.map(run => node("section", "panel panel-pad context-row",
+      node("div", "", node("h2", "", run.name), node("p", "", new Date(run.at).toLocaleString() +
+        " · " + run.source + " · " + run.elapsedMs + " ms" + (run.failedStep ? " · " + run.failedStep : ""))),
+      node("div", "actions", node("span", run.status === "success" ? "notice" : "error", runStatus[run.status] || run.status),
+        button("详情", () => runDetails(run), "small")))));
+  }).catch(err => list.replaceChildren(node("p", "error", localError(err))));
+}
+
+function runDetails(run) {
+  openDialog("运行详情 · " + run.name, () => node("div", "form-stack",
+    node("p", "", "配置版本 " + run.revision),
+    run.arguments && node("pre", "", "参数\n" + run.arguments),
+    run.output && node("pre", "", "结果\n" + run.output),
+    run.errorOutput && node("pre", "", run.errorOutput),
+    ...(run.trace || []).map(step => traceStep(step)),
+    !run.arguments && node("p", "subtle", "此记录只保留运行摘要。可在工作流「分组与发布」中开启详情留存。")));
+}

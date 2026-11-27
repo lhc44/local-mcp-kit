@@ -26,7 +26,6 @@ func createWorkspace(source, destination string) error {
 	if err != nil {
 		return err
 	}
-	rebaseTools(cfg.Tools, filepath.Dir(source), filepath.Dir(destination))
 	return withConfigLock(destination, func() error {
 		if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
 			if err == nil {
@@ -34,6 +33,10 @@ func createWorkspace(source, destination string) error {
 			}
 			return err
 		}
+		if err := carryPackAssets(cfg.Tools, source, destination); err != nil {
+			return err
+		}
+		rebaseTools(cfg.Tools, filepath.Dir(source), filepath.Dir(destination))
 		return saveConfig(destination, cfg)
 	})
 }

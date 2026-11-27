@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-//go:embed ui/index.html ui/app.css ui/app.js ui/guide.html ui/icon.ico
+//go:embed ui/index.html ui/app.css ui/app.js ui/operations.js ui/guide.html ui/icon.ico
 var uiAssets embed.FS
 
 var errStaleCatalog = errors.New("配置已被其他页面或命令修改。请备份当前编辑内容，刷新后再保存。")
@@ -143,6 +143,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.Handle("GET /{$}", http.FileServerFS(static))
 	mux.Handle("GET /app.css", http.FileServerFS(static))
 	mux.Handle("GET /app.js", http.FileServerFS(static))
+	mux.Handle("GET /operations.js", http.FileServerFS(static))
 	mux.Handle("GET /guide.html", http.FileServerFS(static))
 	mux.Handle("GET /icon.ico", http.FileServerFS(static))
 	if d.desktopBoot != nil {
@@ -159,6 +160,12 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("PUT /api/mysql/password", d.setMySQLPassword)
 	mux.HandleFunc("GET /api/stats", d.stats)
 	mux.HandleFunc("POST /api/run", d.run)
+	mux.HandleFunc("GET /api/history", d.history)
+	mux.HandleFunc("GET /api/dependencies", d.dependencies)
+	mux.HandleFunc("GET /api/packs/sample", d.samplePack)
+	mux.HandleFunc("POST /api/packs/export", d.exportPack)
+	mux.HandleFunc("POST /api/packs/preview", d.previewPack)
+	mux.HandleFunc("POST /api/packs/import", d.importPack)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -382,6 +389,7 @@ func (d *dashboard) run(w http.ResponseWriter, r *http.Request) {
 		Config    Config                     `json:"config"`
 		Name      string                     `json:"name"`
 		Arguments map[string]json.RawMessage `json:"arguments"`
+		Debug     bool                       `json:"debug,omitempty"`
 	}
 	if err := dashboardDecode(w, r, &input); err != nil {
 		dashboardError(w, http.StatusBadRequest, err)
@@ -409,11 +417,26 @@ func (d *dashboard) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	result := catalog.call(r.Context(), input.Name, input.Arguments)
-	dashboardJSON(w, http.StatusOK, struct {
-		Result    Result `json:"result"`
-		ElapsedMS int64  `json:"elapsedMs"`
-	}{result, time.Since(started).Milliseconds()})
+	options := runOptions{source: "workbench", debug: input.Debug}
+	type event struct {
+		Step      *StepTrace `json:"step,omitempty"`
+		Result    *Result    `json:"result,omitempty"`
+		ElapsedMS int64      `json:"elapsedMs"`
+	}
+	if input.Debug {
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		flusher := http.NewResponseController(w)
+		options.observe = func(step StepTrace) {
+			if writeJSON(w, event{Step: &step}, false) == nil {
+				_ = flusher.Flush()
+			}
+		}
+		result := catalog.call(withRunOptions(r.Context(), options), input.Name, input.Arguments)
+		_ = writeJSON(w, event{Result: &result, ElapsedMS: time.Since(started).Milliseconds()}, false)
+		return
+	}
+	result := catalog.call(withRunOptions(r.Context(), options), input.Name, input.Arguments)
+	dashboardJSON(w, http.StatusOK, event{Result: &result, ElapsedMS: time.Since(started).Milliseconds()})
 }
 
 func dashboardSample(exe string) Config {
@@ -444,7 +467,7 @@ func dashboardSample(exe string) Config {
 }
 
 func runDashboardDemo(args []string, in io.Reader, out io.Writer) error {
-	if len(args) != 1 {
+	if len(args) == 0 {
 		return errors.New("expected a demo operation")
 	}
 	text, err := io.ReadAll(io.LimitReader(in, maxOutput+1))
@@ -457,10 +480,16 @@ func runDashboardDemo(args []string, in io.Reader, out io.Writer) error {
 	words := strings.Fields(string(text))
 	switch args[0] {
 	case "normalize":
+		if len(args) != 1 {
+			return errors.New("normalize takes no arguments")
+		}
 		return writeJSON(out, map[string]string{"normalized": strings.Join(words, " ")}, false)
 	case "count":
+		if len(args) != 1 {
+			return errors.New("count takes no arguments")
+		}
 		return writeJSON(out, map[string]int{"words": len(words)}, false)
 	default:
-		return errors.New("unknown demo operation")
+		return runReconcileDemo(args, string(text), out)
 	}
 }
