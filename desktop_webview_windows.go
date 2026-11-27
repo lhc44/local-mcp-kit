@@ -11,34 +11,49 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/combridge"
-	"github.com/wailsapp/go-webview2/pkg/webview2"
+	"github.com/wailsapp/go-webview2/pkg/edge"
 	"github.com/wailsapp/go-webview2/webviewloader"
 )
 
 type controllerCompleted interface {
-	controllerCompleted(uintptr, *webview2.ICoreWebView2Controller) uintptr
+	controllerCompleted(uintptr, *edge.ICoreWebView2Controller) uintptr
 }
 
 type webMessageReceived interface {
-	webMessageReceived(*webview2.ICoreWebView2WebMessageReceivedEventArgs) uintptr
+	webMessageReceived(*edge.ICoreWebView2WebMessageReceivedEventArgs) uintptr
 }
 
 type webProcessFailed interface {
-	webProcessFailed()
+	webProcessFailed(*edge.ICoreWebView2ProcessFailedEventArgs)
+}
+
+const (
+	// Slots in the base WebView2 COM interfaces. The edge package keeps
+	// these methods or their native handler parameter definitions private.
+	environmentCreateController = 3
+	controllerPutBounds         = 6
+	controllerClose             = 24
+	coreAddProcessFailed        = 25
+	coreAddWebMessageReceived   = 34
+)
+
+func comSlot(object unsafe.Pointer, slot uintptr) edge.ComProc {
+	table := *(*unsafe.Pointer)(object)
+	return *(*edge.ComProc)(unsafe.Add(table, slot*unsafe.Sizeof(uintptr(0))))
 }
 
 func init() {
 	combridge.RegisterVTable[combridge.IUnknown, controllerCompleted]("{6c4819f3-c9b7-4260-8127-c9f5bde7f68c}",
-		func(this, code uintptr, controller *webview2.ICoreWebView2Controller) uintptr {
+		func(this, code uintptr, controller *edge.ICoreWebView2Controller) uintptr {
 			return combridge.Resolve[controllerCompleted](this).controllerCompleted(code, controller)
 		})
 	combridge.RegisterVTable[combridge.IUnknown, webMessageReceived]("{57213f19-00e6-49fa-8e07-898ea01ecbd2}",
-		func(this uintptr, _ *webview2.ICoreWebView2, args *webview2.ICoreWebView2WebMessageReceivedEventArgs) uintptr {
+		func(this uintptr, _ *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) uintptr {
 			return combridge.Resolve[webMessageReceived](this).webMessageReceived(args)
 		})
 	combridge.RegisterVTable[combridge.IUnknown, webProcessFailed]("{79e0aea4-990b-42d9-aa1d-0fcc2e5bc7f1}",
-		func(this uintptr, _ *webview2.ICoreWebView2, _ *webview2.ICoreWebView2ProcessFailedEventArgs) uintptr {
-			combridge.Resolve[webProcessFailed](this).webProcessFailed()
+		func(this uintptr, _ *edge.ICoreWebView2, args *edge.ICoreWebView2ProcessFailedEventArgs) uintptr {
+			combridge.Resolve[webProcessFailed](this).webProcessFailed(args)
 			return 0
 		})
 }
@@ -72,20 +87,18 @@ func (d *desktop) EnvironmentCompleted(code webviewloader.HRESULT, env *webviewl
 	}
 	callback := combridge.New[controllerCompleted](d)
 	defer callback.Close()
-	coreEnv := (*webview2.ICoreWebView2Environment)(unsafe.Pointer(env))
-	// The generated wrapper in go-webview2 v1.0.23 passes the HWND by address.
-	// The COM ABI expects the HWND value.
-	hr, _, _ := coreEnv.Vtbl.CreateCoreWebView2Controller.Call(uintptr(unsafe.Pointer(coreEnv)), d.host, callback.Ref())
+	coreEnv := unsafe.Pointer(env)
+	hr, _, _ := comSlot(coreEnv, environmentCreateController).Call(uintptr(coreEnv), d.host, callback.Ref())
 	if int32(hr) < 0 {
 		d.failStartup("无法创建内置工作台。请用浏览器打开。", syscall.Errno(hr))
 	}
 	return 0
 }
 
-func (d *desktop) controllerCompleted(code uintptr, controller *webview2.ICoreWebView2Controller) uintptr {
+func (d *desktop) controllerCompleted(code uintptr, controller *edge.ICoreWebView2Controller) uintptr {
 	if d.failed || d.window == 0 {
 		if controller != nil {
-			_ = controller.Close()
+			closeController(controller)
 		}
 		return 0
 	}
@@ -106,39 +119,30 @@ func (d *desktop) configureWebView() error {
 	if err != nil {
 		return err
 	}
-	defer core.Vtbl.CallRelease(unsafe.Pointer(core))
+	defer core.Release()
 	settings, err := core.GetSettings()
 	if err != nil {
 		return err
 	}
-	defer settings.Vtbl.CallRelease(unsafe.Pointer(settings))
-	// Win32 BOOL values must be passed by value.
-	for _, option := range []struct {
-		set   webview2.ComProc
-		value uintptr
-	}{
-		{settings.Vtbl.PutIsWebMessageEnabled, 1},
-		{settings.Vtbl.PutIsStatusBarEnabled, 0},
-		{settings.Vtbl.PutAreDevToolsEnabled, 0},
-	} {
-		if hr, _, _ := option.set.Call(uintptr(unsafe.Pointer(settings)), option.value); int32(hr) < 0 {
-			return syscall.Errno(hr)
-		}
+	defer settings.Release()
+	if err := errors.Join(settings.PutIsWebMessageEnabled(true), settings.PutIsStatusBarEnabled(false),
+		settings.PutAreDevToolsEnabled(false), settings.PutAreHostObjectsAllowed(false)); err != nil {
+		return err
 	}
 	received := combridge.New[webMessageReceived](d)
 	defer received.Close()
 	failed := combridge.New[webProcessFailed](d)
 	defer failed.Close()
-	var receiveToken, failToken webview2.EventRegistrationToken
 	for _, event := range []struct {
-		add   webview2.ComProc
-		ref   uintptr
-		token *webview2.EventRegistrationToken
+		slot uintptr
+		ref  uintptr
 	}{
-		{core.Vtbl.AddWebMessageReceived, received.Ref(), &receiveToken},
-		{core.Vtbl.AddProcessFailed, failed.Ref(), &failToken},
+		{coreAddWebMessageReceived, received.Ref()},
+		{coreAddProcessFailed, failed.Ref()},
 	} {
-		if hr, _, _ := event.add.Call(uintptr(unsafe.Pointer(core)), event.ref, uintptr(unsafe.Pointer(event.token))); int32(hr) < 0 {
+		var token int64
+		obj := unsafe.Pointer(core)
+		if hr, _, _ := comSlot(obj, event.slot).Call(uintptr(obj), event.ref, uintptr(unsafe.Pointer(&token))); int32(hr) < 0 {
 			return syscall.Errno(hr)
 		}
 	}
@@ -146,14 +150,13 @@ func (d *desktop) configureWebView() error {
 	if d.failed {
 		return errors.New("could not set WebView2 bounds")
 	}
-	hr, _, _ := d.controller.Vtbl.PutIsVisible.Call(uintptr(unsafe.Pointer(d.controller)), 1)
-	if int32(hr) < 0 {
-		return syscall.Errno(hr)
+	if err := d.controller.PutIsVisible(true); err != nil {
+		return err
 	}
 	return core.Navigate(d.url)
 }
 
-func (d *desktop) webMessageReceived(args *webview2.ICoreWebView2WebMessageReceivedEventArgs) uintptr {
+func (d *desktop) webMessageReceived(args *edge.ICoreWebView2WebMessageReceivedEventArgs) uintptr {
 	source, err := args.GetSource()
 	if d.failed || err != nil || stringsBeforeFragment(source) != d.origin {
 		return 0
@@ -173,28 +176,44 @@ func (d *desktop) webMessageReceived(args *webview2.ICoreWebView2WebMessageRecei
 	return 0
 }
 
-func (d *desktop) webProcessFailed() {
-	d.failStartup("内置工作台已停止。请用浏览器继续。", errors.New("WebView2 process failed"))
+func (d *desktop) webProcessFailed(args *edge.ICoreWebView2ProcessFailedEventArgs) {
+	if d.controller == nil {
+		return
+	}
+	kind, err := args.GetProcessFailedKind()
+	if err == nil && kind > edge.COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+		return
+	}
+	d.failStartup("内置工作台已停止。请用浏览器继续。", fmt.Errorf("WebView2 process failed: %d", kind))
 }
 
 func (d *desktop) closeWebView() {
 	if d.controller != nil {
 		controller := d.controller
 		d.controller = nil
-		_ = controller.Close()
-		controller.Vtbl.CallRelease(unsafe.Pointer(controller))
+		closeController(controller)
+		controller.Release()
 	}
 }
 
-func setWebViewBounds(controller *webview2.ICoreWebView2Controller, bounds webview2.RECT) error {
+func closeController(controller *edge.ICoreWebView2Controller) {
+	obj := unsafe.Pointer(controller)
+	comSlot(obj, controllerClose).Call(uintptr(obj))
+}
+
+func setWebViewBounds(controller *edge.ICoreWebView2Controller, bounds desktopRect) error {
+	obj := unsafe.Pointer(controller)
+	setBounds := comSlot(obj, controllerPutBounds)
 	// Windows x64 passes RECT by address. ARM64 passes its two register words.
+	var hr uintptr
 	if runtime.GOARCH == "arm64" {
 		words := (*[2]uintptr)(unsafe.Pointer(&bounds))
-		hr, _, _ := controller.Vtbl.PutBounds.Call(uintptr(unsafe.Pointer(controller)), words[0], words[1])
-		if int32(hr) < 0 {
-			return syscall.Errno(hr)
-		}
-		return nil
+		hr, _, _ = setBounds.Call(uintptr(obj), words[0], words[1])
+	} else {
+		hr, _, _ = setBounds.Call(uintptr(obj), uintptr(unsafe.Pointer(&bounds)))
 	}
-	return controller.PutBounds(bounds)
+	if int32(hr) < 0 {
+		return syscall.Errno(hr)
+	}
+	return nil
 }

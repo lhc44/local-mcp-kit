@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/wailsapp/go-webview2/pkg/webview2"
+	"github.com/wailsapp/go-webview2/pkg/edge"
 	"golang.org/x/sys/windows"
 )
 
@@ -77,6 +77,8 @@ type desktopWindowClass struct {
 
 type desktopPoint struct{ x, y int32 }
 
+type desktopRect struct{ Left, Top, Right, Bottom int32 }
+
 type desktopMessage struct {
 	window  uintptr
 	message uint32
@@ -106,7 +108,7 @@ type desktop struct {
 	window, icon, smallIcon, taskbarCreated uintptr
 	host, status, browserButton             uintptr
 	inTray, ready, painted, failed          bool
-	controller                              *webview2.ICoreWebView2Controller
+	controller                              *edge.ICoreWebView2Controller
 	url, origin                             string
 	stderr                                  io.Writer
 }
@@ -240,7 +242,7 @@ func (d *desktop) control(instance uintptr, class, title string, style, id uintp
 }
 
 func (d *desktop) resize() {
-	var bounds webview2.RECT
+	var bounds desktopRect
 	if ok, _, _ := getClientRect.Call(d.window, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
 		return
 	}
