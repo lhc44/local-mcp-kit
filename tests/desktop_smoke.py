@@ -35,6 +35,31 @@ user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 user32.PostMessageW.restype = wintypes.BOOL
 
 
+class MonitorInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+
+user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+user32.GetWindowRect.restype = wintypes.BOOL
+
+
+def assert_centered(window):
+    info = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
+    bounds = wintypes.RECT()
+    assert user32.GetWindowRect(window, ctypes.byref(bounds))
+    assert user32.GetMonitorInfoW(user32.MonitorFromWindow(window, 2), ctypes.byref(info))
+    work = info.work
+    assert work.left < bounds.left < bounds.right < work.right
+    assert work.top < bounds.top < bounds.bottom < work.bottom
+    assert abs((bounds.left - work.left) - (work.right - bounds.right)) <= 3
+    assert abs((bounds.top - work.top) - (work.bottom - bounds.bottom)) <= 3
+
+
 def eventually(action, description, seconds=35):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -62,6 +87,7 @@ with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
         eventually(painted, "WebView2 did not render the stylesheet and catalog", 55)
         assert not user32.IsWindowVisible(user32.GetDlgItem(window, 102)), "loading screen still visible"
         assert user32.IsWindowVisible(window), "native workbench is hidden"
+        assert_centered(window)
         url = process.stdout.readline().decode().strip().split("#", 1)[0]
         with urllib.request.urlopen(url, timeout=5) as response:
             assert b"Local MCP Kit" in response.read()

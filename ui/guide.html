@@ -15,7 +15,7 @@
     </header>
     <nav class="guide-nav" aria-label="手册目录">
       <a href="#first">快速开始</a><a href="#command">命令和路径</a><a href="#runtimes">Python 与 JAR</a>
-      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#mysql">MySQL 与判断</a><a href="#loop">拖动与循环</a><a href="#context">模板与资源</a><a href="#workspace">便携工作区</a><a href="#trouble">常见问题</a>
+      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#mysql">MySQL 与判断</a><a href="#loop">积木、变量与循环</a><a href="#context">模板与资源</a><a href="#workspace">便携工作区</a><a href="#trouble">常见问题</a>
     </nav>
     <section class="panel panel-pad form-stack" id="first">
       <h2>先注册一个固定命令</h2>
@@ -81,8 +81,15 @@ json
       <p>上例需要一个整数入参 <code>order_id</code>，在 SQL 参数顺序中填 <code>order_id</code>。查询使用只读事务。</p>
     </section>
     <section class="panel panel-pad form-stack" id="loop">
-      <h2>拖动画布，逐项处理一批数据</h2>
-      <p>用节点左侧手柄拖到任意位置，保存工作流即可保留布局。节点编号和实线表示执行顺序，用上下箭头调顺序。虚线表示步骤的条件来源。</p>
+      <h2>用积木安排步骤和变量</h2>
+      <p>从积木栏拖动或点击添加。积木按从上到下的顺序执行，可拖到另一块前面或用上下箭头调整。切换「自由画布」后可拖动节点位置，保存即可保留布局。</p>
+      <ol>
+        <li>点「管理变量」，新建文本变量 <code>message</code>。</li>
+        <li>加入「设置变量」积木，写入一个固定值。也可以从前一步的标准输出或 JSON 字段取值。</li>
+        <li>给下一块工具积木绑定参数时，选「工作流变量」和 <code>$message</code>。</li>
+      </ol>
+      <p>变量只在本次工作流中有效。每次运行时，文本、数字和布尔变量分别从空文本、零和假开始。</p>
+      <h3>逐项处理一批数据</h3>
       <ol>
         <li>把一个 JSON 数组作为循环的列表，例如 <code>["第一段", "第二段"]</code>。如果上一节点是 MySQL 查询，可选它的输出，列表路径填 <code>/rows</code>。</li>
         <li>加入 <strong>循环 / 逐项执行</strong>，选一个带入参的工具，指定每项传给哪个参数。列表元素是对象时，可以用 <code>/id</code> 取得每项的 ID。</li>

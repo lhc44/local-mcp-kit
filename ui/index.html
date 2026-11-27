@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
+<body class="workbench">
   <div class="layout">
     <aside class="sidebar">
       <a href="#" class="brand" data-page="tools"><img class="brand-mark" src="/icon.ico" alt=""><span>Local MCP Kit<small>本地工具工作台</small></span></a>
@@ -17,20 +17,27 @@
         <button type="button" data-page="connections"><span aria-hidden="true">◫</span>开发连接</button>
         <button type="button" data-page="flows"><span aria-hidden="true">⌘</span>可视化编排</button>
         <button type="button" data-page="stats"><span aria-hidden="true">◷</span>调用统计</button>
-        <button type="button" data-page="clients"><span aria-hidden="true">↗</span>客户端接入</button>
+        <button type="button" data-page="clients"><span aria-hidden="true">⇄</span>客户端接入</button>
         <button type="button" data-page="workspace"><span aria-hidden="true">▣</span>工作区</button>
         <button type="button" data-page="advanced"><span aria-hidden="true">⌗</span>高级模式</button>
       </nav>
       <div class="sidebar-footer"><span class="local-dot"></span><span>本机工作台</span><span id="version"></span></div>
     </aside>
-    <main id="workspace">
-      <header class="topline"><span id="breadcrumb">工作台</span><div class="actions"><button class="btn small" type="button" id="command-palette">运行命令 <kbd>/</kbd></button><a class="btn small guide-link" href="/guide.html" rel="noopener">使用手册</a><span class="protocol">本地 MCP · stdio</span></div></header>
+    <main id="workspace" aria-label="工作台">
+      <header class="topline"><span id="breadcrumb">工作台</span><div class="actions"><button class="btn small" type="button" id="command-palette">运行命令 <kbd>/</kbd></button><a class="btn small guide-link" href="/guide.html" rel="noopener">使用手册</a></div></header>
       <div class="content" id="content" aria-live="off">
         <h1>正在连接本地工作台</h1>
       </div>
     </main>
   </div>
-  <dialog id="dialog"><div id="dialog-content"></div></dialog>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+  <dialog id="confirmation" aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
+    <form method="dialog">
+      <h2 id="confirmation-title"></h2>
+      <p id="confirmation-message"></p>
+      <div class="dialog-footer"><button class="btn" value="cancel" autofocus>取消</button><button id="confirmation-accept" class="btn primary" value="accept"></button></div>
+    </form>
+  </dialog>
   <div id="toast" role="status" hidden></div>
 </body>
 </html>

@@ -75,9 +75,9 @@ func TestParameterValidation(t *testing.T) {
 
 func TestWorkflowRejectsTruncatedBinding(t *testing.T) {
 	ref := json.RawMessage(`{"step":"source","output":"stdout"}`)
-	if _, err := bindArgument(ref, nil, map[string]Result{
+	if _, err := (flowValues{outputs: map[string]Result{
 		"source": {Stdout: "partial", stdoutTruncated: true},
-	}); err == nil {
+	}}).resolve(ref); err == nil {
 		t.Fatal("expected a binding error for truncated stdout")
 	}
 }

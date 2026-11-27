@@ -160,10 +160,12 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
     catalog["flows"].append({
         "name": "batch_normalize", "description": "Normalize each text",
         "inputs": {"list": {"type": "string"}}, "resources": ["example"],
+        "variables": {"queue": {"type": "string"}},
         "steps": [
             {"id": "array", "tool": "stdin", "with": {"text": {"input": "list"}}},
+            {"id": "store", "assign": {"variable": "queue", "value": {"step": "array", "output": "stdout"}}},
             {"id": "each", "tool": "normalize_text", "position": {"x": 90, "y": 240},
-             "loop": {"input": "text", "items": {"step": "array", "output": "json"}, "itemPointer": "/value"}},
+             "loop": {"input": "text", "items": {"variable": "queue"}, "itemPointer": "/value"}},
         ],
     })
     catalog["prompts"].append({
@@ -174,6 +176,7 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
     assert json.loads(run("catalog", "export"))["flows"][-1] == catalog["flows"][-1]
     batch_args = {"list": json.dumps([{"value": "  中文  示例  "}, {"value": "two   words"}])}
     batch = json.loads(run("/batch_normalize", "--input", "-", data=json.dumps(batch_args)))
+    assert batch["completedSteps"] == ["array", "store", "each"]
     assert [item["json"] for item in json.loads(batch["stdout"])] == [
         {"normalized": "中文 示例"}, {"normalized": "two words"},
     ]

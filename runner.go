@@ -250,7 +250,10 @@ func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.
 	}
 	ctx, cancel := context.WithTimeout(ctx, duration(flow.Timeout, 120))
 	defer cancel()
-	outputs := make(map[string]Result)
+	values := flowValues{inputs: args, variables: make(map[string]json.RawMessage, len(flow.Variables)), outputs: make(map[string]Result)}
+	for name, variable := range flow.Variables {
+		values.variables[name] = defaultVariable(variable.Type)
+	}
 	completed := make([]string, 0, len(flow.Steps))
 	passed := make(map[string]bool)
 	var skipped []string
@@ -260,26 +263,29 @@ func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.
 			skipped = append(skipped, step.ID)
 			continue
 		}
-		if step.Condition != nil {
-			result, passed[step.ID] = step.Condition.run(args, outputs)
-		} else {
-			result = runFlowTool(ctx, catalog, step, args, outputs)
+		switch {
+		case step.Condition != nil:
+			result, passed[step.ID] = step.Condition.run(values)
+		case step.Assign != nil:
+			result = step.Assign.run(values, flow.Variables[step.Assign.Variable].Type)
+		default:
+			result = runFlowTool(ctx, catalog, step, values)
 		}
 		if result.Error != "" {
 			result.Failed, result.Steps, result.Skipped = step.ID, completed, skipped
 			return result
 		}
-		outputs[step.ID] = result
+		values.outputs[step.ID] = result
 		completed = append(completed, step.ID)
 	}
 	result.Steps, result.Skipped = completed, skipped
 	return result
 }
 
-func runFlowTool(ctx context.Context, catalog Catalog, step Step, args map[string]json.RawMessage, outputs map[string]Result) Result {
+func runFlowTool(ctx context.Context, catalog Catalog, step Step, values flowValues) Result {
 	bound := make(map[string]json.RawMessage)
 	for name, raw := range step.With {
-		value, err := bindArgument(raw, args, outputs)
+		value, err := values.resolve(raw)
 		if err != nil {
 			return failure(fmt.Errorf("bind %s: %w", name, err))
 		}
@@ -287,12 +293,18 @@ func runFlowTool(ctx context.Context, catalog Catalog, step Step, args map[strin
 	}
 	tool := catalog.tools[step.Tool]
 	if step.Loop != nil {
-		return step.Loop.run(ctx, catalog, tool, args, outputs, bound)
+		return step.Loop.run(ctx, catalog, tool, values, bound)
 	}
 	return catalog.runTool(ctx, tool, bound)
 }
 
-func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, outputs map[string]Result) (json.RawMessage, error) {
+type flowValues struct {
+	inputs, variables map[string]json.RawMessage
+	outputs           map[string]Result
+}
+
+func (values flowValues) resolve(raw json.RawMessage) (json.RawMessage, error) {
+	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
 		return raw, nil
 	}
@@ -301,9 +313,12 @@ func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, output
 		return nil, err
 	}
 	if ref.Input != "" {
-		return inputs[ref.Input], nil
+		return values.inputs[ref.Input], nil
 	}
-	result, ok := outputs[ref.Step]
+	if ref.Variable != "" {
+		return values.variables[ref.Variable], nil
+	}
+	result, ok := values.outputs[ref.Step]
 	if !ok {
 		return nil, fmt.Errorf("step %s did not run", ref.Step)
 	}

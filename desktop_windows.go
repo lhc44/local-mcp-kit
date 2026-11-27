@@ -30,41 +30,45 @@ const (
 )
 
 var (
-	desktopUser32  = windows.NewLazySystemDLL("user32.dll")
-	desktopShell   = windows.NewLazySystemDLL("shell32.dll")
-	desktopGDI     = windows.NewLazySystemDLL("gdi32.dll")
-	getStockObject = desktopGDI.NewProc("GetStockObject")
-	registerClass  = desktopUser32.NewProc("RegisterClassExW")
-	createWindow   = desktopUser32.NewProc("CreateWindowExW")
-	destroyWindow  = desktopUser32.NewProc("DestroyWindow")
-	defaultWindow  = desktopUser32.NewProc("DefWindowProcW")
-	getMessage     = desktopUser32.NewProc("GetMessageW")
-	postMessage    = desktopUser32.NewProc("PostMessageW")
-	translateMsg   = desktopUser32.NewProc("TranslateMessage")
-	dispatchMsg    = desktopUser32.NewProc("DispatchMessageW")
-	postQuit       = desktopUser32.NewProc("PostQuitMessage")
-	showWindow     = desktopUser32.NewProc("ShowWindow")
-	isIconic       = desktopUser32.NewProc("IsIconic")
-	foreground     = desktopUser32.NewProc("SetForegroundWindow")
-	messageBox     = desktopUser32.NewProc("MessageBoxW")
-	loadIcon       = desktopUser32.NewProc("LoadIconW")
-	loadImage      = desktopUser32.NewProc("LoadImageW")
-	loadCursor     = desktopUser32.NewProc("LoadCursorW")
-	registerMsg    = desktopUser32.NewProc("RegisterWindowMessageW")
-	setProperty    = desktopUser32.NewProc("SetPropW")
-	createMenu     = desktopUser32.NewProc("CreatePopupMenu")
-	appendMenu     = desktopUser32.NewProc("AppendMenuW")
-	destroyMenu    = desktopUser32.NewProc("DestroyMenu")
-	cursorPos      = desktopUser32.NewProc("GetCursorPos")
-	trackMenu      = desktopUser32.NewProc("TrackPopupMenu")
-	notifyIcon     = desktopShell.NewProc("Shell_NotifyIconW")
-	getClientRect  = desktopUser32.NewProc("GetClientRect")
-	moveWindow     = desktopUser32.NewProc("MoveWindow")
-	sendMessage    = desktopUser32.NewProc("SendMessageW")
-	setWindowText  = desktopUser32.NewProc("SetWindowTextW")
-	setTimer       = desktopUser32.NewProc("SetTimer")
-	killTimer      = desktopUser32.NewProc("KillTimer")
-	removeProperty = desktopUser32.NewProc("RemovePropW")
+	desktopUser32    = windows.NewLazySystemDLL("user32.dll")
+	desktopShell     = windows.NewLazySystemDLL("shell32.dll")
+	desktopGDI       = windows.NewLazySystemDLL("gdi32.dll")
+	desktopScaling   = windows.NewLazySystemDLL("shcore.dll")
+	monitorFromPoint = desktopUser32.NewProc("MonitorFromPoint")
+	getMonitorInfo   = desktopUser32.NewProc("GetMonitorInfoW")
+	getMonitorDPI    = desktopScaling.NewProc("GetDpiForMonitor")
+	getStockObject   = desktopGDI.NewProc("GetStockObject")
+	registerClass    = desktopUser32.NewProc("RegisterClassExW")
+	createWindow     = desktopUser32.NewProc("CreateWindowExW")
+	destroyWindow    = desktopUser32.NewProc("DestroyWindow")
+	defaultWindow    = desktopUser32.NewProc("DefWindowProcW")
+	getMessage       = desktopUser32.NewProc("GetMessageW")
+	postMessage      = desktopUser32.NewProc("PostMessageW")
+	translateMsg     = desktopUser32.NewProc("TranslateMessage")
+	dispatchMsg      = desktopUser32.NewProc("DispatchMessageW")
+	postQuit         = desktopUser32.NewProc("PostQuitMessage")
+	showWindow       = desktopUser32.NewProc("ShowWindow")
+	isIconic         = desktopUser32.NewProc("IsIconic")
+	foreground       = desktopUser32.NewProc("SetForegroundWindow")
+	messageBox       = desktopUser32.NewProc("MessageBoxW")
+	loadIcon         = desktopUser32.NewProc("LoadIconW")
+	loadImage        = desktopUser32.NewProc("LoadImageW")
+	loadCursor       = desktopUser32.NewProc("LoadCursorW")
+	registerMsg      = desktopUser32.NewProc("RegisterWindowMessageW")
+	setProperty      = desktopUser32.NewProc("SetPropW")
+	createMenu       = desktopUser32.NewProc("CreatePopupMenu")
+	appendMenu       = desktopUser32.NewProc("AppendMenuW")
+	destroyMenu      = desktopUser32.NewProc("DestroyMenu")
+	cursorPos        = desktopUser32.NewProc("GetCursorPos")
+	trackMenu        = desktopUser32.NewProc("TrackPopupMenu")
+	notifyIcon       = desktopShell.NewProc("Shell_NotifyIconW")
+	getClientRect    = desktopUser32.NewProc("GetClientRect")
+	moveWindow       = desktopUser32.NewProc("MoveWindow")
+	sendMessage      = desktopUser32.NewProc("SendMessageW")
+	setWindowText    = desktopUser32.NewProc("SetWindowTextW")
+	setTimer         = desktopUser32.NewProc("SetTimer")
+	killTimer        = desktopUser32.NewProc("KillTimer")
+	removeProperty   = desktopUser32.NewProc("RemovePropW")
 )
 
 type desktopWindowClass struct {
@@ -79,6 +83,12 @@ type desktopWindowClass struct {
 type desktopPoint struct{ x, y int32 }
 
 type desktopRect struct{ Left, Top, Right, Bottom int32 }
+
+type desktopMonitorInfo struct {
+	size          uint32
+	monitor, work desktopRect
+	flags         uint32
+}
 
 type desktopMessage struct {
 	window  uintptr
@@ -205,6 +215,33 @@ func forwardDesktopBoot(ctx context.Context, window uintptr, boot <-chan string)
 	}
 }
 
+func desktopStartBounds() (x, y, width, height uintptr) {
+	const defaultPosition = 0x80000000
+	var point desktopPoint
+	cursorPos.Call(uintptr(unsafe.Pointer(&point)))
+	packed := uint64(uint32(point.x)) | uint64(uint32(point.y))<<32
+	monitor, _, _ := monitorFromPoint.Call(uintptr(packed), 2) // MONITOR_DEFAULTTONEAREST
+	info := desktopMonitorInfo{}
+	info.size = uint32(unsafe.Sizeof(info))
+	ok, _, _ := getMonitorInfo.Call(monitor, uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return defaultPosition, defaultPosition, 1200, 760
+	}
+	dpi := uint32(96)
+	if getMonitorDPI.Find() == nil {
+		var dx, dy uint32
+		hr, _, _ := getMonitorDPI.Call(monitor, 0, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy)))
+		if hr == 0 && dx > 0 {
+			dpi = dx
+		}
+	}
+	work := info.work
+	availableWidth, availableHeight := work.Right-work.Left, work.Bottom-work.Top
+	w := min(int32(1320*dpi/96), availableWidth*86/100)
+	h := min(int32(820*dpi/96), availableHeight*86/100)
+	return uintptr(work.Left + (availableWidth-w)/2), uintptr(work.Top + (availableHeight-h)/2), uintptr(w), uintptr(h)
+}
+
 func (d *desktop) create() error {
 	kernel := windows.NewLazySystemDLL("kernel32.dll")
 	instance, _, callErr := kernel.NewProc("GetModuleHandleW").Call(0)
@@ -231,10 +268,10 @@ func (d *desktop) create() error {
 	if atom == 0 {
 		return fmt.Errorf("register desktop window: %w", err)
 	}
-	const defaultPosition = 0x80000000
+	x, y, width, height := desktopStartBounds()
 	window, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class.className)),
 		uintptr(unsafe.Pointer(desktopString(desktopTitle))), 0x02cf0000, // WS_CLIPCHILDREN | WS_OVERLAPPEDWINDOW
-		defaultPosition, defaultPosition, 1280, 850, 0, 0, instance, 0)
+		x, y, width, height, 0, 0, instance, 0)
 	if window == 0 {
 		return fmt.Errorf("create desktop window: %w", err)
 	}

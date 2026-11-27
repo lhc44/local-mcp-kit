@@ -23,7 +23,7 @@ type Gate struct {
 	Pass bool   `json:"pass"`
 }
 
-func (c Condition) validate(inputs map[string]Parameter, seen map[string]bool) error {
+func (c Condition) validate(scope bindingScope) error {
 	if !slices.Contains([]string{"string", "integer", "number", "boolean"}, c.Type) {
 		return errors.New("invalid comparison type")
 	}
@@ -31,21 +31,21 @@ func (c Condition) validate(inputs map[string]Parameter, seen map[string]bool) e
 		((c.Type != "integer" && c.Type != "number") || !slices.Contains([]string{"gt", "ge", "lt", "le"}, c.Op)) {
 		return errors.New("invalid operator for the comparison type")
 	}
-	if err := validateBinding(c.Left, c.Type, inputs, seen); err != nil {
+	if err := scope.validate(c.Left, c.Type); err != nil {
 		return fmt.Errorf("left operand: %w", err)
 	}
-	if err := validateBinding(c.Right, c.Type, inputs, seen); err != nil {
+	if err := scope.validate(c.Right, c.Type); err != nil {
 		return fmt.Errorf("right operand: %w", err)
 	}
 	return nil
 }
 
-func (c Condition) run(inputs map[string]json.RawMessage, outputs map[string]Result) (Result, bool) {
-	left, err := conditionValue(c.Left, c.Type, inputs, outputs)
+func (c Condition) run(values flowValues) (Result, bool) {
+	left, err := conditionValue(c.Left, c.Type, values)
 	if err != nil {
 		return failure(fmt.Errorf("left operand: %w", err)), false
 	}
-	right, err := conditionValue(c.Right, c.Type, inputs, outputs)
+	right, err := conditionValue(c.Right, c.Type, values)
 	if err != nil {
 		return failure(fmt.Errorf("right operand: %w", err)), false
 	}
@@ -80,8 +80,8 @@ func (c Condition) run(inputs map[string]json.RawMessage, outputs map[string]Res
 	return result, passed
 }
 
-func conditionValue(raw json.RawMessage, kind string, inputs map[string]json.RawMessage, outputs map[string]Result) (string, error) {
-	value, err := bindArgument(raw, inputs, outputs)
+func conditionValue(raw json.RawMessage, kind string, values flowValues) (string, error) {
+	value, err := values.resolve(raw)
 	if err != nil {
 		return "", err
 	}

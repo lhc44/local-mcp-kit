@@ -18,6 +18,7 @@ const (
 	maxFile       = 2 << 20
 	maxTools      = 100
 	maxSteps      = 32
+	maxVariables  = 32
 )
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -50,6 +51,7 @@ type Flow struct {
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
 	Inputs      map[string]Parameter `json:"inputs,omitempty"`
+	Variables   map[string]Parameter `json:"variables,omitempty"`
 	Steps       []Step               `json:"steps"`
 	Timeout     int                  `json:"timeoutSeconds,omitempty"`
 	Resources   []string             `json:"resources,omitempty"`
@@ -61,6 +63,7 @@ type Step struct {
 	Loop      *Loop                      `json:"loop,omitempty"`
 	Tool      string                     `json:"tool,omitempty"`
 	Condition *Condition                 `json:"condition,omitempty"`
+	Assign    *Assignment                `json:"assign,omitempty"`
 	When      *Gate                      `json:"when,omitempty"`
 	With      map[string]json.RawMessage `json:"with,omitempty"`
 }
@@ -72,11 +75,12 @@ type StepPosition struct {
 
 // An object in a step's with map is a reference; scalar values are literals.
 type Reference struct {
-	Input   string  `json:"input,omitempty"`
-	Step    string  `json:"step,omitempty"`
-	Output  string  `json:"output,omitempty"`
-	Field   *string `json:"field,omitempty"`
-	Pointer *string `json:"pointer,omitempty"`
+	Input    string  `json:"input,omitempty"`
+	Variable string  `json:"variable,omitempty"`
+	Step     string  `json:"step,omitempty"`
+	Output   string  `json:"output,omitempty"`
+	Field    *string `json:"field,omitempty"`
+	Pointer  *string `json:"pointer,omitempty"`
 }
 
 type Config struct {
@@ -287,6 +291,11 @@ func validateTimeout(seconds int) error {
 	return nil
 }
 
+type bindingScope struct {
+	inputs, variables map[string]Parameter
+	steps             map[string]bool
+}
+
 func (flow Flow) validate(tools map[string]Tool) error {
 	if err := validateTimeout(flow.Timeout); err != nil {
 		return err
@@ -294,10 +303,18 @@ func (flow Flow) validate(tools map[string]Tool) error {
 	if len(flow.Steps) == 0 || len(flow.Steps) > maxSteps {
 		return fmt.Errorf("expected 1–%d steps", maxSteps)
 	}
-	seen := make(map[string]bool)
+	if len(flow.Variables) > maxVariables {
+		return fmt.Errorf("at most %d workflow variables are supported", maxVariables)
+	}
+	for name, variable := range flow.Variables {
+		if !namePattern.MatchString(name) || !slices.Contains([]string{"string", "integer", "number", "boolean"}, variable.Type) {
+			return fmt.Errorf("invalid workflow variable %q or type %q", name, variable.Type)
+		}
+	}
+	scope := bindingScope{inputs: flow.Inputs, variables: flow.Variables, steps: make(map[string]bool)}
 	conditions := make(map[string]bool)
 	for _, step := range flow.Steps {
-		if !namePattern.MatchString(step.ID) || seen[step.ID] {
+		if !namePattern.MatchString(step.ID) || scope.steps[step.ID] {
 			return fmt.Errorf("invalid or duplicate step ID %q", step.ID)
 		}
 		if p := step.Position; p != nil && (p.X < 0 || p.X > 10000 || p.Y < 0 || p.Y > 10000) {
@@ -307,13 +324,23 @@ func (flow Flow) validate(tools map[string]Tool) error {
 			return fmt.Errorf("step %s: gate must point to a previous unguarded condition", step.ID)
 		}
 		if step.Condition != nil {
-			if step.Tool != "" || len(step.With) != 0 || step.When != nil || step.Loop != nil {
+			if step.Tool != "" || len(step.With) != 0 || step.When != nil || step.Loop != nil || step.Assign != nil {
 				return fmt.Errorf("step %s: a condition step cannot also launch a tool or have a gate", step.ID)
 			}
-			if err := step.Condition.validate(flow.Inputs, seen); err != nil {
+			if err := step.Condition.validate(scope); err != nil {
 				return fmt.Errorf("step %s: %w", step.ID, err)
 			}
-			seen[step.ID], conditions[step.ID] = true, true
+			scope.steps[step.ID], conditions[step.ID] = true, true
+			continue
+		}
+		if step.Assign != nil {
+			if step.Tool != "" || len(step.With) != 0 || step.Loop != nil {
+				return fmt.Errorf("step %s: group assignment and tool calls in separate blocks", step.ID)
+			}
+			if err := step.Assign.validate(scope); err != nil {
+				return fmt.Errorf("step %s: %w", step.ID, err)
+			}
+			scope.steps[step.ID] = true
 			continue
 		}
 		tool, ok := tools[step.Tool]
@@ -321,7 +348,7 @@ func (flow Flow) validate(tools map[string]Tool) error {
 			return fmt.Errorf("step %s: unknown registered tool %q", step.ID, step.Tool)
 		}
 		if step.Loop != nil {
-			if err := step.Loop.validate(tool, step.With, flow.Inputs, seen); err != nil {
+			if err := step.Loop.validate(tool, step.With, scope); err != nil {
 				return fmt.Errorf("step %s loop: %w", step.ID, err)
 			}
 		}
@@ -338,16 +365,17 @@ func (flow Flow) validate(tools map[string]Tool) error {
 			if !ok {
 				return fmt.Errorf("step %s: unknown tool input %q", step.ID, key)
 			}
-			if err := validateBinding(raw, param.Type, flow.Inputs, seen); err != nil {
+			if err := scope.validate(raw, param.Type); err != nil {
 				return fmt.Errorf("step %s input %s: %w", step.ID, key, err)
 			}
 		}
-		seen[step.ID] = true
+		scope.steps[step.ID] = true
 	}
 	return nil
 }
 
-func validateBinding(raw json.RawMessage, want string, inputs map[string]Parameter, seen map[string]bool) error {
+func (scope bindingScope) validate(raw json.RawMessage, want string) error {
+	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
 		_, err := parameterText(raw, want)
 		return err
@@ -356,17 +384,21 @@ func validateBinding(raw json.RawMessage, want string, inputs map[string]Paramet
 	if err := strictJSON(raw, &ref); err != nil {
 		return err
 	}
-	if ref.Input != "" {
-		input, ok := inputs[ref.Input]
-		if !ok || ref.Step != "" || ref.Output != "" || ref.Field != nil || ref.Pointer != nil {
-			return fmt.Errorf("invalid workflow input reference %q", ref.Input)
+	if ref.Input != "" || ref.Variable != "" {
+		name, available, kind := ref.Input, scope.inputs, "workflow input"
+		if ref.Variable != "" {
+			name, available, kind = ref.Variable, scope.variables, "workflow variable"
 		}
-		if input.Type != want && !(input.Type == "integer" && want == "number") {
-			return fmt.Errorf("input %q is %s, expected %s", ref.Input, input.Type, want)
+		item, ok := available[name]
+		if !ok || (ref.Variable != "" && ref.Input != "") || ref.Step != "" || ref.Output != "" || ref.Field != nil || ref.Pointer != nil {
+			return fmt.Errorf("invalid %s reference %q", kind, name)
+		}
+		if item.Type != want && !(item.Type == "integer" && want == "number") {
+			return fmt.Errorf("%s %q is %s, expected %s", kind, name, item.Type, want)
 		}
 		return nil
 	}
-	if !seen[ref.Step] {
+	if !scope.steps[ref.Step] {
 		return fmt.Errorf("reference must point to a previous step: %q", ref.Step)
 	}
 	switch ref.Output {

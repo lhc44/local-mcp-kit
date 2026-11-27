@@ -17,7 +17,7 @@ type Loop struct {
 	ItemPointer string          `json:"itemPointer,omitempty"`
 }
 
-func (loop Loop) validate(tool Tool, bindings map[string]json.RawMessage, inputs map[string]Parameter, seen map[string]bool) error {
+func (loop Loop) validate(tool Tool, bindings map[string]json.RawMessage, scope bindingScope) error {
 	param, ok := tool.Inputs[loop.Input]
 	if !ok {
 		return fmt.Errorf("choose a tool parameter for each item: %q", loop.Input)
@@ -30,14 +30,14 @@ func (loop Loop) validate(tool Tool, bindings map[string]json.RawMessage, inputs
 	}
 	raw := bytes.TrimSpace(loop.Items)
 	if len(raw) > 0 && raw[0] == '{' {
-		if err := validateBinding(raw, "string", inputs, seen); err != nil {
+		if err := scope.validate(raw, "string"); err != nil {
 			return err
 		}
 		var ref Reference
 		if err := json.Unmarshal(raw, &ref); err != nil {
 			return err
 		}
-		if ref.Input == "" && ref.Output != "json" {
+		if ref.Input == "" && ref.Variable == "" && ref.Output != "json" {
 			return errors.New("loop items require JSON output or a text workflow input containing a JSON array")
 		}
 		return nil
@@ -75,9 +75,9 @@ func (loop Loop) values(raw json.RawMessage, kind string) ([]json.RawMessage, er
 	return items, nil
 }
 
-func (loop Loop) run(ctx context.Context, catalog Catalog, tool Tool, args map[string]json.RawMessage, outputs map[string]Result, bound map[string]json.RawMessage) Result {
+func (loop Loop) run(ctx context.Context, catalog Catalog, tool Tool, values flowValues, bound map[string]json.RawMessage) Result {
 	source := bytes.TrimSpace(loop.Items)
-	raw, err := bindArgument(source, args, outputs)
+	raw, err := values.resolve(source)
 	if err != nil {
 		return failure(fmt.Errorf("loop items: %w", err))
 	}
@@ -86,7 +86,7 @@ func (loop Loop) run(ctx context.Context, catalog Catalog, tool Tool, args map[s
 		if err := json.Unmarshal(source, &ref); err != nil {
 			return failure(err)
 		}
-		if ref.Input != "" {
+		if ref.Input != "" || ref.Variable != "" {
 			var value string
 			if err := json.Unmarshal(raw, &value); err != nil {
 				return failure(fmt.Errorf("loop items input: %w", err))

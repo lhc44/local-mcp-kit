@@ -113,7 +113,8 @@ func (d *desktop) configureWebView() error {
 	}
 	defer settings.Release()
 	if err := errors.Join(settings.PutIsWebMessageEnabled(false), settings.PutIsStatusBarEnabled(false),
-		settings.PutAreDevToolsEnabled(false), settings.PutAreHostObjectsAllowed(false)); err != nil {
+		settings.PutAreDevToolsEnabled(false), settings.PutAreDefaultScriptDialogsEnabled(false),
+		settings.PutAreHostObjectsAllowed(false)); err != nil {
 		return err
 	}
 	failed := combridge.New[webProcessFailed](d)
