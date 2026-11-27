@@ -14,3 +14,7 @@ func lockFile(file *os.File) error {
 }
 
 func configureProcess(cmd *exec.Cmd) {}
+
+func javaArchivePath(path string) string {
+	return path
+}

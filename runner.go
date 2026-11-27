@@ -170,7 +170,7 @@ func (tool Tool) launcher(base string) (string, []string, error) {
 			if command == "" {
 				command = "java"
 			}
-			prefix = []string{"-Dfile.encoding=UTF-8", "-jar", target}
+			prefix = []string{"-Dfile.encoding=UTF-8", "-jar", javaArchivePath(target)}
 		}
 	}
 	executable, err := exec.LookPath(executableReference(base, command))

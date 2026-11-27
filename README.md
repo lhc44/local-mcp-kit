@@ -45,6 +45,8 @@ jar --create --file .\examples\word-count.jar --main-class WordCount -C .\exampl
 
 `--runtime 'C:\path\to\python.exe'` 可指定虚拟环境里的解释器，JAR 可同样指定 `java.exe`。JAR 需要能通过 `java -jar` 启动。原生 CLI 是可直接启动的 EXE 或 COM，PowerShell 脚本可通过 `powershell.exe -NoProfile -File` 接入。注册时，带目录的程序路径、脚本路径和 `--cwd` 相对于当前 PowerShell 目录解析。手动编辑 JSON 时，相对路径按清单所在目录解析。默认工作目录也是清单所在目录。
 
+部分 Windows Java 启动器会用系统代码页读取 JAR 路径。遇到中文路径时，工具会在 Windows 提供纯 ASCII 短路径的情况下使用该路径。如果启动器仍报 `Unable to access jarfile`，可将 JAR 和同目录依赖放到如 `C:\Tools` 的目录。需要把中文文本交给 JAR 时，可以用 `--stdin` 传入 UTF-8。
+
 子进程的 stdout 和 stderr 默认按 UTF-8 读取。如果旧工具使用 GBK 或 GB18030，注册时使用 `--encoding gbk` 或 `--encoding gb18030`。JSON 输入文件使用 UTF-8，支持文件开头的 BOM。Windows PowerShell 5.1 传中文时可以将输入保存成 UTF-8 文件，再用 `--input .\input.json`。
 
 ## 3. 编排成一个工具
