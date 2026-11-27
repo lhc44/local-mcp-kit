@@ -137,3 +137,17 @@ kbd { font-family: var(--mono); color: var(--accent); border: 1px solid var(--li
   nav { grid-template-columns: repeat(3, 1fr); }
   .topline .protocol { display: none; }
 }
+
+.guide-link { text-decoration: none; }
+.guide { max-width: 1060px; }
+.guide-nav { display: flex; gap: 15px; flex-wrap: wrap; margin: 0 0 22px; color: var(--accent); }
+.guide section { margin-bottom: 16px; scroll-margin-top: 12px; }
+.guide code { overflow-wrap: anywhere; }
+.guide li + li, .guide-list dt:not(:first-child) { margin-top: 6px; }
+.guide ol, .guide ul, .guide-list { margin: 0; }
+.guide-list dt { font-weight: 660; }
+.guide-list dd { margin-left: 0; color: var(--muted); }
+.guide .stats-table td { white-space: normal; }
+@media (max-width: 390px) {
+  .topline { flex-wrap: wrap; }
+}

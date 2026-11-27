@@ -18,12 +18,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 )
 
-//go:embed ui/index.html ui/app.css ui/app.js
+//go:embed ui/index.html ui/app.css ui/app.js ui/guide.html
 var uiAssets embed.FS
 
 var errStaleCatalog = errors.New("配置已被其他页面或命令修改。请备份当前编辑内容，刷新后再保存。")
@@ -117,10 +118,13 @@ func (d *dashboard) handler() http.Handler {
 	mux.Handle("GET /{$}", http.FileServerFS(static))
 	mux.Handle("GET /app.css", http.FileServerFS(static))
 	mux.Handle("GET /app.js", http.FileServerFS(static))
+	mux.Handle("GET /guide.html", http.FileServerFS(static))
 	mux.HandleFunc("GET /api/catalog", d.getCatalog)
 	mux.HandleFunc("PUT /api/catalog", d.putCatalog)
 	mux.HandleFunc("GET /api/clients", d.clients)
 	mux.HandleFunc("GET /api/sample", d.sample)
+	mux.HandleFunc("POST /api/sample", d.installSample)
+	mux.HandleFunc("POST /api/check-tool", d.checkTool)
 	mux.HandleFunc("GET /api/stats", d.stats)
 	mux.HandleFunc("POST /api/run", d.run)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +227,70 @@ func (d *dashboard) clients(w http.ResponseWriter, r *http.Request) {
 
 func (d *dashboard) sample(w http.ResponseWriter, r *http.Request) {
 	dashboardJSON(w, http.StatusOK, dashboardSample(d.exe))
+}
+
+func (d *dashboard) installSample(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Revision string `json:"revision"`
+	}
+	if err := dashboardDecode(w, r, &input); err != nil {
+		dashboardError(w, http.StatusBadRequest, err)
+		return
+	}
+	var updated Config
+	var flow string
+	err := modify(d.path, true, func(current *Config) error {
+		if catalogRevision(*current) != input.Revision {
+			return errStaleCatalog
+		}
+		flow = addDashboardSample(current, d.exe)
+		updated = *current
+		return nil
+	})
+	switch {
+	case errors.Is(err, errStaleCatalog):
+		dashboardError(w, http.StatusConflict, err)
+	case err != nil:
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+	default:
+		dashboardJSON(w, http.StatusOK, struct {
+			dashboardConfig
+			Flow string `json:"flow"`
+		}{d.snapshot(updated), flow})
+	}
+}
+
+func (d *dashboard) checkTool(w http.ResponseWriter, r *http.Request) {
+	var tool Tool
+	if err := dashboardDecode(w, r, &tool); err != nil {
+		dashboardError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := validateEntry(tool.Name, tool.Description, tool.Inputs, map[string]bool{}); err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	if err := tool.validate(); err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	base := filepath.Dir(d.path)
+	exe, args, err := tool.launcher(base)
+	if err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	cwd := resolvePath(base, tool.Cwd)
+	// First save / trial creates the catalog directory automatically.
+	if tool.Cwd != "" {
+		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+			dashboardError(w, http.StatusUnprocessableEntity, fmt.Errorf("工作目录不可用：%s", cwd))
+			return
+		}
+	}
+	dashboardJSON(w, http.StatusOK, map[string]any{
+		"executable": exe, "arguments": append(append([]string{}, args...), tool.Args...), "cwd": cwd,
+	})
 }
 
 func (d *dashboard) stats(w http.ResponseWriter, r *http.Request) {

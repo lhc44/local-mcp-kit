@@ -207,34 +207,28 @@ async function removeEntry(name, isFlow) {
   }
 }
 
-async function loadSample() {
+async function loadSample(event) {
+  const control = event.currentTarget;
   const failure = document.querySelector("#sample-error");
+  control.disabled = true;
+  showError(failure);
   try {
-    const sample = await api("sample");
-    const config = copy(state.config);
-    const names = new Set([...config.tools, ...config.flows].map(item => item.name));
-    for (const item of [...sample.tools, ...sample.flows]) {
-      if (names.has(item.name)) throw new Error("已存在同名工具或工作流：" + item.name);
-    }
-    config.tools.push(...sample.tools);
-    config.flows.push(...sample.flows);
-    for (const key of ["prompts", "resources"]) {
-      config[key] ||= [];
-      const used = new Set(config[key].map(item => item.name));
-      config[key].push(...(sample[key] || []).filter(item => !used.has(item.name)));
-    }
-    await save(config);
-    state.page = "flows";
-    editFlow(config.flows.find(flow => flow.name === "text_pipeline"));
+    const snapshot = await api("sample", "POST", { revision: state.revision });
+    updateSnapshot(snapshot);
+    editFlow(state.config.flows.find(flow => flow.name === snapshot.flow));
+    toast("示例已就绪，可点击试运行。");
   } catch (error) {
-    showError(failure, error);
+    showError(failure, localError(error));
+  } finally {
+    control.disabled = false;
   }
 }
 
 function renderTools() {
   const items = state.config.tools;
   const add = () => editTool(null);
-  const head = heading("工具库", "把本机命令、Python 脚本和 JAR 注册成 MCP 工具。", button("＋ 添加工具", add, "primary"));
+  const head = heading("工具库", "把本机命令、Python 脚本和 JAR 注册成 MCP 工具。",
+    items.length ? button("载入示例", loadSample) : null, button("＋ 添加工具", add, "primary"));
   const failure = errorBox();
   failure.id = "sample-error";
   if (!items.length) {
@@ -257,7 +251,7 @@ function renderTools() {
   search.addEventListener("input", show);
   type.addEventListener("change", show);
   const typeWrap = node("div", "", type);
-  content.replaceChildren(head, node("div", "toolbar", node("div", "", search), typeWrap, count), list);
+  content.replaceChildren(head, node("div", "toolbar", node("div", "", search), typeWrap, count), list, failure);
   show();
 }
 
@@ -314,21 +308,31 @@ function editTool(original) {
     name.readOnly = Boolean(original);
     const description = input(source.description, "如 整理文本中的空白");
     const type = select([["cli", "命令行程序"], ["python", "Python 脚本"], ["jar", "可执行 JAR"]], source.kind || "cli");
-    const target = input(source.target, "如 git.exe 或 C:\\Tools\\tool.exe");
-    const runtime = input(source.runtime, "留空则从 PATH 查找");
+    const target = input(source.target);
+    const targetField = field("", target, " ");
+    const args = textarea((source.args || []).join("\n"), "如 --version");
+    const runtime = input(source.runtime, "默认从 PATH 查找");
     const runtimeField = field("解释器路径", runtime);
+    const launchHelp = {
+      cli: ["可执行程序", "如 whoami.exe 或 C:\\Tools\\tool.exe", "已在 PATH 中的程序可只填名称。其他程序请填完整路径。"],
+      python: ["Python 脚本路径", "如 C:\\Tools\\script.py", "会用 Python 启动此脚本。脚本相对路径以配置文件目录为起点。"],
+      jar: ["JAR 文件路径", "如 C:\\Tools\\tool.jar", "会用 Java 的 -jar 参数启动。JAR 相对路径以配置文件目录为起点。"],
+    };
     const syncType = () => {
+      const [label, placeholder, hint] = launchHelp[type.value];
       runtimeField.hidden = type.value === "cli";
-      target.placeholder = { cli: "如 whoami.exe", python: "如 C:\\Tools\\script.py", jar: "如 C:\\Tools\\tool.jar" }[type.value];
+      runtime.placeholder = type.value === "jar" ? "默认使用 PATH 中的 java" : "默认使用 PATH 中的 python";
+      targetField.querySelector("span").textContent = label;
+      targetField.querySelector("small").textContent = hint;
+      target.placeholder = placeholder;
     };
     type.addEventListener("change", syncType);
     syncType();
-    const args = textarea((source.args || []).join("\n"), "如 --version");
     const argJSON = textarea(pretty(source.args || []), "[]", 3, "code");
     const exactArgs = input("", "", "checkbox");
     const hasMultiline = (source.args || []).some(line => /[\r\n]/.test(line) || !line.trim());
     exactArgs.checked = hasMultiline;
-    const argField = field("命令行参数", args, "每行一个参数。用 {{input.参数名}} 插入工具入参。");
+    const argField = field("命令行参数", args, "每行一个参数。不需要参数时留空。用 {{input.参数名}} 填入调用时提供的值。");
     const exactField = field("参数数组 JSON", argJSON, "用于空参数、参数内换行和其他需要逐字保留的参数。");
     exactField.hidden = !hasMultiline;
     argField.hidden = hasMultiline;
@@ -367,6 +371,28 @@ function editTool(original) {
       if (encoding.value) tool.encoding = encoding.value;
       return { tool, config: withEntry("tools", tool, source.name) };
     };
+    const preview = node("div", "form-stack");
+    function clearPreview() {
+      preview.replaceChildren();
+    }
+    const check = button("检查启动配置", async () => {
+      check.disabled = true;
+      showError(error);
+      clearPreview();
+      const revision = JSON.stringify(Array.from(dialogContent.querySelectorAll("input, textarea, select"), el => [el.value, el.checked]));
+      try {
+        const result = await api("check-tool", "POST", build().tool);
+        const current = JSON.stringify(Array.from(dialogContent.querySelectorAll("input, textarea, select"), el => [el.value, el.checked]));
+        if (preview.isConnected && revision === current) {
+          preview.replaceChildren(node("p", "notice", "已找到程序。检查过程未启动程序。"),
+            node("pre", "", "程序  " + result.executable + "\n参数  " + JSON.stringify(result.arguments) + "\n工作目录  " + result.cwd));
+        }
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        check.disabled = false;
+      }
+    });
     const submit = button("保存工具", async () => {
       submit.disabled = true;
       showError(error);
@@ -380,11 +406,14 @@ function editTool(original) {
         submit.disabled = false;
       }
     }, "primary");
-    return node("div", "form-stack",
+    const form = node("div", "form-stack",
       node("div", "grid-two", field("工具名称", name), field("程序类型", type)),
-      field("工具说明", description), field("程序或脚本路径", target, "相对路径以配置文件所在目录为起点。"),
+      field("工具说明", description), targetField,
       argField, node("div", "", node("h3", "", "MCP 入参"), parameters.element),
-      advanced, error, node("div", "dialog-footer", button("取消", () => dialog.close()), submit));
+      advanced, error, preview, node("div", "dialog-footer", button("取消", () => dialog.close()), check, submit));
+    form.addEventListener("input", clearPreview);
+    form.addEventListener("change", clearPreview);
+    return form;
   });
 }
 
@@ -466,15 +495,15 @@ function renderFlows() {
   const flows = state.config.flows;
   const create = () => editFlow(null);
   const head = heading("可视化编排", "把多个本机工具连成一个可调用的 MCP 工作流。",
-    button("＋ 新建工作流", create, "primary"));
+    flows.length ? button("载入示例", loadSample) : null, button("＋ 新建工作流", create, "primary"));
+  const failure = errorBox();
+  failure.id = "sample-error";
   if (!flows.length) {
-    const failure = errorBox();
-    failure.id = "sample-error";
     content.replaceChildren(head, empty("⌘", "还没有工作流", "选择已注册的工具安排执行顺序，或载入示例查看如何传递输出。",
       button("新建工作流", create, "primary"), button("载入示例", loadSample)), failure);
     return;
   }
-  content.replaceChildren(head, node("div", "cards", ...flows.map(flow => toolCard(flow, true))));
+  content.replaceChildren(head, node("div", "cards", ...flows.map(flow => toolCard(flow, true))), failure);
 }
 
 function editFlow(original) {

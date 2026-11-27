@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>使用手册 · Local MCP Kit</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main class="content guide">
+    <header class="hero">
+      <div><h1>Local MCP Kit 使用手册</h1><p>把你平时在 Windows 终端运行的程序注册成 MCP 工具。</p></div>
+    </header>
+    <nav class="guide-nav" aria-label="手册目录">
+      <a href="#first">快速开始</a><a href="#command">命令和路径</a><a href="#runtimes">Python 与 JAR</a>
+      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#trouble">常见问题</a>
+    </nav>
+    <section class="panel panel-pad form-stack" id="first">
+      <h2>先注册一个固定命令</h2>
+      <ol>
+        <li>在工作台打开 <strong>工具库 → 添加工具</strong>。</li>
+        <li>工具名称填 <code>who_am_i</code>，说明填「显示当前 Windows 用户」，类型选「命令行程序」。</li>
+        <li>可执行程序填 <code>whoami.exe</code>，命令行参数和 MCP 入参留空。</li>
+        <li>点 <strong>检查启动配置</strong>，可以看到找到的程序、参数和工作目录。保存后点 <strong>试运行 → 执行</strong>，查看退出码和用户名。</li>
+      </ol>
+      <p>也可以在工具库或可视化编排中点 <strong>载入示例</strong>，打开内置的文本整理和计数工作流。删除示例的某个条目后，再次载入即可补装。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="command">
+      <h2>命令名和路径填在哪里？</h2>
+      <p>「可执行程序」填要启动的程序。「命令行参数」每行填一个参数。以 <code>git --version</code> 为例，程序填 <code>git</code>，参数填一行 <code>--version</code>，MCP 入参留空。</p>
+      <ul>
+        <li><strong>程序在 PATH 中</strong>时，直接填 <code>git</code> 或 <code>whoami.exe</code>。</li>
+        <li><strong>程序在其他目录</strong>时，填 <code>C:\Tools\my app.exe</code>。在表单里直接粘贴路径即可。带空格的路径也占一个字段。</li>
+        <li><strong>填写相对路径</strong>时，表单和配置 JSON 以配置文件所在目录为起点。普通 Windows 用户的默认目录是 <code>%APPDATA%\local-mcp-kit</code>。终端执行 <code>add</code> 时，显式程序路径、脚本路径、运行器和 <code>--cwd</code> 按当前终端目录解析。</li>
+        <li><strong>工作目录</strong>是程序启动后读取相对文件的位置，可以在高级选项设置。CLI 的参数里如果包含文件路径，该路径由被启动的程序解释。</li>
+      </ul>
+      <p>工作台直接启动可执行文件。PowerShell 的 <code>Get-ChildItem</code>、别名 <code>dir</code>、管道 <code>|</code> 和重定向 <code>&gt;</code> 由 Shell 解析。需要组合这些操作时，可把步骤写进一个可信的 <code>.ps1</code> 文件，再注册 <code>powershell.exe</code>，参数逐行填 <code>-NoProfile</code>、<code>-File</code> 和脚本完整路径。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="runtimes">
+      <h2>Python 和 JAR 也是命令行调用</h2>
+      <div class="stats-scroll"><table class="stats-table">
+        <thead><tr><th>终端里怎么运行</th><th>表单类型与字段</th></tr></thead>
+        <tbody>
+          <tr><td><code>python C:\Tools\report.py --format json</code></td><td>选 Python。脚本路径填 <code>C:\Tools\report.py</code>，参数依次填 <code>--format</code>、<code>json</code>。</td></tr>
+          <tr><td><code>java -jar C:\Tools\report.jar --format json</code></td><td>选 JAR。文件路径填 <code>C:\Tools\report.jar</code>，参数同上。工作台会填好 <code>-jar</code>。</td></tr>
+          <tr><td><code>python -m my_package</code></td><td>选命令行程序。程序填 <code>python</code>，参数依次填 <code>-m</code>、<code>my_package</code>。</td></tr>
+        </tbody>
+      </table></div>
+      <p>Python 和 Java 需已安装。要指定虚拟环境或特定 JDK，可在高级选项填解释器路径，例如 <code>C:\Project\.venv\Scripts\python.exe</code> 或 <code>C:\JDK\bin\java.exe</code>。JAR 需要能用 <code>java -jar</code> 启动。若要用 <code>java -cp</code> 或添加 JVM 参数，可用命令行程序类型填写完整参数数组。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="inputs">
+      <h2>把固定命令变成可传参工具</h2>
+      <p>假设脚本支持 <code>python report.py --format json --month 2026-11</code>。要让调用者选择月份，可在 MCP 入参添加 <code>month</code>，类型选文本，命令行参数按以下四行填写。</p>
+      <pre>--format
+json
+--month
+{{input.month}}</pre>
+      <p>程序、<code>--format json</code> 和 <code>--month</code> 都由注册表固定。调用者只提供 <code>month</code>。如果程序从标准输入接收数据，在高级选项的 stdin 模板里写 <code>{{input.text}}</code>，再声明同名参数。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="flow">
+      <h2>编排和接入 MCP 客户端</h2>
+      <ol>
+        <li>分别注册每个程序，试运行确认结果。要给下一步传结构化字段，可以让前一步在 stdout 输出 JSON。</li>
+        <li>到可视化编排添加步骤，选择固定值、工作流输入或前序步骤输出作为参数来源。试运行并保存。</li>
+        <li>打开「客户端接入」，复制对应的 stdio 配置。两端应使用同一个配置文件。客户端若仍显示旧的清单，刷新 MCP 或重连。</li>
+      </ol>
+      <p>在工作台按 <kbd>/</kbd> 可手动选中工具或工作流执行。兼容的 CodeBuddy CLI 可从斜杠菜单选择已注册的提示模板。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="trouble">
+      <h2>常见问题</h2>
+      <dl class="guide-list">
+        <dt>PowerShell 能找到程序，客户端却找不到</dt><dd>它们可能使用不同的 PATH。用完整路径最明确。可以用以下命令定位，然后把返回的路径填入表单。修改系统 PATH 后，可重启工作台和客户端。</dd>
+        <dt>退出码非零或输出乱码</dt><dd>试运行中查看标准错误和退出码，再在 PowerShell 用相同程序、工作目录和参数验证。若工具输出 GBK 或 GB18030，可在高级选项指定编码。</dd>
+      </dl>
+      <pre>Get-Command git.exe -CommandType Application | Select-Object -ExpandProperty Source</pre>
+    </section>
+  </main>
+</body>
+</html>

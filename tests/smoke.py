@@ -267,8 +267,42 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             assert saved["config"]["resources"][0]["name"] == "text_pipeline_help"
             assert saved["config"]["prompts"][0]["name"] == "text_count"
             assert dashboard_call("/api/stats")["items"]["text_pipeline"]["calls"] == 1
+
+            checked = dashboard_call("/api/check-tool", "POST", sample["tools"][0])
+            assert Path(checked["executable"]).resolve() == EXE
+            assert checked["arguments"] == ["demo", "normalize"]
+            assert Path(checked["cwd"]).resolve() == path.parent.resolve()
+
+            remaining = saved["config"]
+            remaining["flows"] = []
+            removed = dashboard_call("/api/catalog", "PUT", {"config": remaining, "revision": saved["revision"]})
+            restored = dashboard_call("/api/sample", "POST", {"revision": removed["revision"]})
+            assert restored["flow"] == "text_pipeline"
+            assert len(restored["config"]["tools"]) == 2
+            repeated = dashboard_call("/api/sample", "POST", {"revision": restored["revision"]})
+            assert repeated["config"] == restored["config"]
+            assert len(repeated["config"]["prompts"]) == len(repeated["config"]["resources"]) == 1
+
+            modified = repeated["config"]
+            modified["tools"][0]["description"] = "Keep my customized tool"
+            customized = dashboard_call("/api/catalog", "PUT", {"config": modified, "revision": repeated["revision"]})
+            separate = dashboard_call("/api/sample", "POST", {"revision": customized["revision"]})
+            restored_config = separate["config"]
+            assert restored_config["tools"][0]["description"] == "Keep my customized tool"
+            assert separate["flow"] == "text_pipeline_demo"
+            demo = next(flow for flow in restored_config["flows"] if flow["name"] == separate["flow"])
+            assert demo["steps"][0]["tool"] == "normalize_text_demo"
+            assert any("text_pipeline_demo" in item["template"] for item in restored_config["prompts"])
+            repeated = dashboard_call("/api/sample", "POST", {"revision": separate["revision"]})
+            assert repeated["config"] == restored_config
+            repaired = dashboard_call("/api/run", "POST", {
+                "config": restored_config, "name": separate["flow"], "arguments": {"text": PHRASE},
+            })
+            assert json.loads(repaired["result"]["stdout"]) == {"words": 5}, repaired
+            with urllib.request.urlopen(origin + "/guide.html", timeout=10) as guide:
+                assert "Local MCP Kit 使用手册" in guide.read().decode("utf-8")
         finally:
             dashboard.terminate()
             dashboard.wait(timeout=10)
 
-print("Embedded dashboard, built-in workflow, configuration save, and client setup passed.")
+print("Dashboard, sample reload and collisions, command preview, offline manual, and client setup passed.")
