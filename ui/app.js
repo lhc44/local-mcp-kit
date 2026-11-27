@@ -8,11 +8,18 @@ const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: 
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
 const fragment = new URLSearchParams(location.hash.slice(1)).get("key");
-if (fragment) {
-  sessionStorage.setItem("dashboard-key", fragment);
-  history.replaceState(null, "", location.pathname);
+// Keep the initial link usable even if WebView2 policy disables browser storage.
+let sessionKey = fragment || "";
+try {
+  if (fragment) {
+    sessionStorage.setItem("dashboard-key", fragment);
+    history.replaceState(null, "", location.pathname);
+  } else {
+    sessionKey = sessionStorage.getItem("dashboard-key") || "";
+  }
+} catch {
+  // The current navigation can still use the key from its URL fragment.
 }
-const sessionKey = sessionStorage.getItem("dashboard-key") || "";
 const state = { page: "tools", config: null, revision: "", path: "", editor: null, rawDirty: false };
 let toastTimer;
 
@@ -1036,12 +1043,24 @@ function renderAdvanced() {
       node("p", "subtle", state.path), raw, errors, upload));
 }
 
+function notifyDesktop(message) {
+  window.chrome?.webview?.postMessage(message);
+}
+
 api("catalog").then(snapshot => {
   updateSnapshot(snapshot);
   render();
-}).catch(error => content.replaceChildren(
-  heading("无法连接本地工作台", "请打开程序控制台显示的完整链接。"),
-  node("p", "error", error.message)));
+  // The native host waits for catalog data and the stylesheet before revealing WebView2.
+  if (!getComputedStyle(document.documentElement).getPropertyValue("--page").trim()) return;
+  notifyDesktop("workbench-ready");
+  if (window.chrome?.webview) {
+    requestAnimationFrame(() => requestAnimationFrame(() => notifyDesktop("workbench-painted")));
+  }
+}).catch(error => {
+  content.replaceChildren(heading("无法连接本地工作台", "请检查清单，或在浏览器中重新打开工作台。"),
+    node("p", "error", error.message));
+  notifyDesktop("workbench-error");
+});
 
 const contextTypes = {
   resources: {

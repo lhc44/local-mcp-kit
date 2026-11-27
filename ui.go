@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-//go:embed ui/index.html ui/app.css ui/app.js ui/guide.html
+//go:embed ui/index.html ui/app.css ui/app.js ui/guide.html ui/icon.ico
 var uiAssets embed.FS
 
 var errStaleCatalog = errors.New("配置已被其他页面或命令修改。请备份当前编辑内容，刷新后再保存。")
@@ -139,6 +139,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.Handle("GET /app.css", http.FileServerFS(static))
 	mux.Handle("GET /app.js", http.FileServerFS(static))
 	mux.Handle("GET /guide.html", http.FileServerFS(static))
+	mux.Handle("GET /icon.ico", http.FileServerFS(static))
 	mux.HandleFunc("GET /api/catalog", d.getCatalog)
 	mux.HandleFunc("PUT /api/catalog", d.putCatalog)
 	mux.HandleFunc("GET /api/clients", d.clients)

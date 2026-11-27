@@ -25,6 +25,12 @@ user32.IsWindowVisible.restype = wintypes.BOOL
 user32.GetPropW.argtypes = (wintypes.HWND, wintypes.LPCWSTR)
 user32.GetPropW.restype = wintypes.HANDLE
 user32.GetShellWindow.restype = wintypes.HWND
+user32.GetDlgItem.argtypes = (wintypes.HWND, ctypes.c_int)
+user32.GetDlgItem.restype = wintypes.HWND
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+shell32.ExtractIconExW.argtypes = (wintypes.LPCWSTR, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT)
+shell32.ExtractIconExW.restype = wintypes.UINT
+assert shell32.ExtractIconExW(str(exe), -1, None, None, 0) >= 1, "EXE is missing an icon resource"
 user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 user32.PostMessageW.restype = wintypes.BOOL
 
@@ -48,8 +54,13 @@ with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
             return user32.FindWindowW("LocalMCPKit.Workbench", "Local MCP Kit")
 
         window = eventually(workbench, "native workbench window was not created")
-        eventually(lambda: user32.GetPropW(window, "LocalMCPKit.WebViewReady"),
-                   "WebView2 did not navigate to the workbench")
+        def painted():
+            assert not user32.GetPropW(window, "LocalMCPKit.WebViewFailed"), "WebView2 entered browser fallback"
+            return user32.GetPropW(window, "LocalMCPKit.WebViewReady")
+
+        assert user32.GetPropW(window, "LocalMCPKit.IconLoaded"), "native window could not load the EXE icon"
+        eventually(painted, "WebView2 did not render the stylesheet and catalog")
+        assert not user32.IsWindowVisible(user32.GetDlgItem(window, 102)), "loading screen still visible"
         assert user32.IsWindowVisible(window), "native workbench is hidden"
         url = process.stdout.readline().decode().strip().split("#", 1)[0]
         with urllib.request.urlopen(url, timeout=5) as response:
@@ -67,7 +78,29 @@ with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
 
         assert user32.PostMessageW(window, 0x0111, 101, 0)  # Tray menu's Exit command
         assert process.wait(timeout=10) == 0
-        print("Windows GUI executable, WebView2 workbench and desktop exit passed.")
+        print("Windows icon, rendered WebView2 workbench and desktop exit passed.")
+    finally:
+        if process.poll() is None:
+            process.kill()
+        _, diagnostic = process.communicate(timeout=10)
+        if diagnostic:
+            print(diagnostic.decode(errors="replace"), file=sys.stderr)
+
+
+    broken = Path(temp) / "invalid-catalog.json"
+    broken.write_bytes(b"{invalid")
+    env["LOCAL_MCP_KIT_CONFIG"] = str(broken)
+    process = subprocess.Popen([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    try:
+        window = eventually(workbench, "fallback window was not created")
+        eventually(lambda: user32.GetPropW(window, "LocalMCPKit.WebViewFailed"),
+                   "invalid catalog did not show the native fallback")
+        assert user32.IsWindowVisible(window)
+        assert user32.IsWindowVisible(user32.GetDlgItem(window, 102)), "browser fallback button is hidden"
+        assert not user32.GetPropW(window, "LocalMCPKit.WebViewReady")
+        assert user32.PostMessageW(window, 0x0111, 101, 0)
+        assert process.wait(timeout=10) == 0
+        print("Native browser fallback stayed available when catalog data could not be loaded.")
     finally:
         if process.poll() is None:
             process.kill()

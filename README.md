@@ -8,7 +8,7 @@ Local MCP Kit is a portable stdio MCP server for Windows. It wraps command-line 
 
 Windows 双击 EXE 即可打开桌面工作台。窗口内嵌 WebView2，启动时没有黑色控制台。点窗口右上角的关闭按钮会收起到系统托盘。点击托盘图标可以恢复窗口，右键选择 **退出** 会结束工作台进程。
 
-工作台只监听本机回环地址。窗口需要系统的 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。未安装时可通过托盘在浏览器中打开。终端可以用 `ui --browser` 直接使用浏览器，或用 `ui --no-open` 只打印访问链接。支持 `--config 路径 ui` 打开指定清单。
+工作台只监听本机回环地址。窗口需要系统的 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。桌面加载失败或系统未安装 WebView2 Runtime 时，可以点击窗口或托盘里的 **用浏览器打开**。终端可以用 `ui --browser` 直接使用浏览器，或用 `ui --no-open` 只打印访问链接。支持 `--config 路径 ui` 打开指定清单。
 
 | 页面 | 可以做什么 |
 | --- | --- |
@@ -189,6 +189,6 @@ $env:CGO_ENABLED = '0'
 go build -trimpath -ldflags '-H=windowsgui -s -w' -o local-mcp-kit.exe .
 ```
 
-GitHub Actions 会在 Windows x64 和 Linux 运行实际流程测试，并在 Windows 上验证桌面工作台启动和退出。存在系统托盘时，还会验证关窗隐藏和托盘恢复。每个新版本发布 Windows x64、ARM64 以及 SHA-256 校验文件。MCP 服务支持 `2026-07-28` 的发现方式和 `2024-11-05` 至 `2025-11-25` 的初始化握手方式。
+GitHub Actions 会在 Windows x64 和 Linux 运行实际流程测试，并在 Windows 上确认桌面页面完成渲染、加载 EXE 图标、显示浏览器备用入口及正常退出。存在系统托盘时，还会验证关窗隐藏和托盘恢复。每个新版本发布 Windows x64、ARM64 以及 SHA-256 校验文件。MCP 服务支持 `2026-07-28` 的发现方式和 `2024-11-05` 至 `2025-11-25` 的初始化握手方式。
 
 [MIT License](LICENSE)

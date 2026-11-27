@@ -6,52 +6,64 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
 
-	"github.com/wailsapp/go-webview2/pkg/edge"
-	"github.com/wailsapp/go-webview2/webviewloader"
+	"github.com/wailsapp/go-webview2/pkg/webview2"
 	"golang.org/x/sys/windows"
 )
 
 const (
-	desktopClass = "LocalMCPKit.Workbench"
-	desktopTitle = "Local MCP Kit"
-	trayID       = 1
-	trayMessage  = 0x8001 // WM_APP + 1
-	openCommand  = 100
-	quitCommand  = 101
+	desktopIconResource      = 1
+	desktopClass             = "LocalMCPKit.Workbench"
+	desktopTitle             = "Local MCP Kit"
+	trayID                   = 1
+	trayMessage              = 0x8001 // WM_APP + 1
+	openCommand              = 100
+	quitCommand              = 101
+	browserCommand           = 102
+	startupTimer             = 1
+	desktopMessageWebReady   = 0x8002
+	desktopMessageWebPainted = 0x8003
 )
 
 var (
-	desktopUser32 = windows.NewLazySystemDLL("user32.dll")
-	desktopShell  = windows.NewLazySystemDLL("shell32.dll")
-	registerClass = desktopUser32.NewProc("RegisterClassExW")
-	createWindow  = desktopUser32.NewProc("CreateWindowExW")
-	destroyWindow = desktopUser32.NewProc("DestroyWindow")
-	defaultWindow = desktopUser32.NewProc("DefWindowProcW")
-	getMessage    = desktopUser32.NewProc("GetMessageW")
-	postMessage   = desktopUser32.NewProc("PostMessageW")
-	translateMsg  = desktopUser32.NewProc("TranslateMessage")
-	dispatchMsg   = desktopUser32.NewProc("DispatchMessageW")
-	postQuit      = desktopUser32.NewProc("PostQuitMessage")
-	showWindow    = desktopUser32.NewProc("ShowWindow")
-	isIconic      = desktopUser32.NewProc("IsIconic")
-	foreground    = desktopUser32.NewProc("SetForegroundWindow")
-	messageBox    = desktopUser32.NewProc("MessageBoxW")
-	loadIcon      = desktopUser32.NewProc("LoadIconW")
-	loadCursor    = desktopUser32.NewProc("LoadCursorW")
-	registerMsg   = desktopUser32.NewProc("RegisterWindowMessageW")
-	setProperty   = desktopUser32.NewProc("SetPropW")
-	createMenu    = desktopUser32.NewProc("CreatePopupMenu")
-	appendMenu    = desktopUser32.NewProc("AppendMenuW")
-	destroyMenu   = desktopUser32.NewProc("DestroyMenu")
-	cursorPos     = desktopUser32.NewProc("GetCursorPos")
-	trackMenu     = desktopUser32.NewProc("TrackPopupMenu")
-	notifyIcon    = desktopShell.NewProc("Shell_NotifyIconW")
+	desktopUser32  = windows.NewLazySystemDLL("user32.dll")
+	desktopShell   = windows.NewLazySystemDLL("shell32.dll")
+	desktopGDI     = windows.NewLazySystemDLL("gdi32.dll")
+	getStockObject = desktopGDI.NewProc("GetStockObject")
+	registerClass  = desktopUser32.NewProc("RegisterClassExW")
+	createWindow   = desktopUser32.NewProc("CreateWindowExW")
+	destroyWindow  = desktopUser32.NewProc("DestroyWindow")
+	defaultWindow  = desktopUser32.NewProc("DefWindowProcW")
+	getMessage     = desktopUser32.NewProc("GetMessageW")
+	postMessage    = desktopUser32.NewProc("PostMessageW")
+	translateMsg   = desktopUser32.NewProc("TranslateMessage")
+	dispatchMsg    = desktopUser32.NewProc("DispatchMessageW")
+	postQuit       = desktopUser32.NewProc("PostQuitMessage")
+	showWindow     = desktopUser32.NewProc("ShowWindow")
+	isIconic       = desktopUser32.NewProc("IsIconic")
+	foreground     = desktopUser32.NewProc("SetForegroundWindow")
+	messageBox     = desktopUser32.NewProc("MessageBoxW")
+	loadIcon       = desktopUser32.NewProc("LoadIconW")
+	loadImage      = desktopUser32.NewProc("LoadImageW")
+	loadCursor     = desktopUser32.NewProc("LoadCursorW")
+	registerMsg    = desktopUser32.NewProc("RegisterWindowMessageW")
+	setProperty    = desktopUser32.NewProc("SetPropW")
+	createMenu     = desktopUser32.NewProc("CreatePopupMenu")
+	appendMenu     = desktopUser32.NewProc("AppendMenuW")
+	destroyMenu    = desktopUser32.NewProc("DestroyMenu")
+	cursorPos      = desktopUser32.NewProc("GetCursorPos")
+	trackMenu      = desktopUser32.NewProc("TrackPopupMenu")
+	notifyIcon     = desktopShell.NewProc("Shell_NotifyIconW")
+	getClientRect  = desktopUser32.NewProc("GetClientRect")
+	moveWindow     = desktopUser32.NewProc("MoveWindow")
+	sendMessage    = desktopUser32.NewProc("SendMessageW")
+	setWindowText  = desktopUser32.NewProc("SetWindowTextW")
+	setTimer       = desktopUser32.NewProc("SetTimer")
+	killTimer      = desktopUser32.NewProc("KillTimer")
+	removeProperty = desktopUser32.NewProc("RemovePropW")
 )
 
 type desktopWindowClass struct {
@@ -91,11 +103,12 @@ type desktopNotifyIcon struct {
 }
 
 type desktop struct {
-	window, icon, taskbarCreated uintptr
-	inTray                       bool
-	webview                      *edge.Chromium
-	url                          string
-	stderr                       io.Writer
+	window, icon, smallIcon, taskbarCreated uintptr
+	host, status, browserButton             uintptr
+	inTray, ready, painted, failed          bool
+	controller                              *webview2.ICoreWebView2Controller
+	url, origin                             string
+	stderr                                  io.Writer
 }
 
 func desktopString(value string) *uint16 {
@@ -145,34 +158,25 @@ func attachCLIConsole() {
 func openDesktop(ctx context.Context, url string, stderr io.Writer) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	d := desktop{url: url, stderr: stderr}
+	d := desktop{url: url, origin: stringsBeforeFragment(url), stderr: stderr}
 	if err := d.create(); err != nil {
 		return err
 	}
-	defer d.removeTray()
 	defer func() {
 		if d.window != 0 {
 			destroyWindow.Call(d.window)
 		}
 	}()
-
-	if version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString(""); err != nil || version == "" {
-		if !d.inTray {
-			return errors.New("缺少 Microsoft Edge WebView2 Runtime。请安装运行时，或从终端用 ui --browser 打开。")
-		}
-		fmt.Fprintln(stderr, "WebView2 Runtime unavailable")
-		d.open()
+	d.open()
+	if err := windows.CoInitializeEx(0, 2); err != nil && !errors.Is(err, syscall.Errno(windows.S_FALSE)) {
+		d.failStartup("内置工作台无法初始化。请用浏览器打开。", err)
 		return d.run(ctx)
 	}
-	if err := windows.CoInitializeEx(0, 2); err != nil && !errors.Is(err, syscall.Errno(windows.S_FALSE)) {
-		return fmt.Errorf("initialize desktop COM: %w", err)
-	}
 	defer windows.CoUninitialize()
-	if err := d.embed(); err != nil {
-		return err
+	defer d.closeWebView()
+	if err := d.startWebView(); err != nil {
+		d.failStartup("无法启动 WebView2。请用浏览器打开。", err)
 	}
-	defer d.webview.ShuttingDown()
-	d.open()
 	return d.run(ctx)
 }
 
@@ -182,12 +186,20 @@ func (d *desktop) create() error {
 	if instance == 0 {
 		return fmt.Errorf("load desktop process module: %w", callErr)
 	}
-	d.icon, _, _ = loadIcon.Call(0, 32512)    // IDI_APPLICATION
+	d.icon, _, _ = loadIcon.Call(instance, desktopIconResource)
+	branded := d.icon != 0
+	if !branded {
+		d.icon, _, _ = loadIcon.Call(0, 32512) // IDI_APPLICATION
+	}
+	d.smallIcon, _, _ = loadImage.Call(instance, desktopIconResource, 1, 16, 16, 0x8000) // IMAGE_ICON | LR_SHARED
+	if d.smallIcon == 0 {
+		d.smallIcon = d.icon
+	}
 	cursor, _, _ := loadCursor.Call(0, 32512) // IDC_ARROW
 	d.taskbarCreated, _, _ = registerMsg.Call(uintptr(unsafe.Pointer(desktopString("TaskbarCreated"))))
 	class := desktopWindowClass{
 		callback: syscall.NewCallback(d.handle), instance: instance, icon: d.icon,
-		cursor: cursor, brush: 6, className: desktopString(desktopClass), smallIcon: d.icon,
+		cursor: cursor, brush: 6, className: desktopString(desktopClass), smallIcon: d.smallIcon,
 	}
 	class.size = uint32(unsafe.Sizeof(class))
 	atom, _, err := registerClass.Call(uintptr(unsafe.Pointer(&class)))
@@ -196,57 +208,73 @@ func (d *desktop) create() error {
 	}
 	const defaultPosition = 0x80000000
 	window, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(class.className)),
-		uintptr(unsafe.Pointer(desktopString(desktopTitle))), 0x00cf0000, // WS_OVERLAPPEDWINDOW
+		uintptr(unsafe.Pointer(desktopString(desktopTitle))), 0x02cf0000, // WS_CLIPCHILDREN | WS_OVERLAPPEDWINDOW
 		defaultPosition, defaultPosition, 1280, 850, 0, 0, instance, 0)
 	if window == 0 {
 		return fmt.Errorf("create desktop window: %w", err)
 	}
 	d.window = window
+	if branded {
+		setProperty.Call(window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.IconLoaded"))), 1)
+	}
+	d.host = d.control(instance, "STATIC", "", 0x42000000, 0) // WS_CHILD | WS_CLIPCHILDREN
+	d.status = d.control(instance, "STATIC", "正在启动本地工作台…", 0x50000000, 0)
+	d.browserButton = d.control(instance, "BUTTON", "用浏览器打开", 0x50010000, browserCommand)
+	if d.host == 0 || d.status == 0 || d.browserButton == 0 {
+		destroyWindow.Call(d.window)
+		return errors.New("无法创建工作台窗口")
+	}
+	d.resize()
 	d.addTray()
 	return nil
 }
 
-func (d *desktop) embed() error {
-	data, err := os.UserCacheDir()
-	if err != nil {
-		return err
+func (d *desktop) control(instance uintptr, class, title string, style, id uintptr) uintptr {
+	control, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(desktopString(class))),
+		uintptr(unsafe.Pointer(desktopString(title))), style, 0, 0, 0, 0, d.window, id, instance, 0)
+	font, _, _ := getStockObject.Call(17) // DEFAULT_GUI_FONT
+	if control != 0 && font != 0 {
+		sendMessage.Call(control, 0x0030, font, 1) // WM_SETFONT
 	}
-	profile := filepath.Join(data, "local-mcp-kit", "WebView2")
-	webview := edge.NewChromium()
-	webview.DataPath = profile
-	webview.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny)
-	webview.SetErrorCallback(func(err error) {
-		fmt.Fprintln(d.stderr, err)
-		showDesktopError(fmt.Errorf("打开工作台失败。可以使用 ui --browser 打开浏览器。\n\n%w", err))
-		os.Exit(1) // Embed cannot recover from failed COM initialization.
-	})
-	webview.NavigationCompletedCallback = func(sender *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
-		source, err := sender.GetSource()
-		if err == nil && strings.HasPrefix(source, strings.SplitN(d.url, "#", 2)[0]) {
-			setProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewReady"))), 1)
+	return control
+}
+
+func (d *desktop) resize() {
+	var bounds webview2.RECT
+	if ok, _, _ := getClientRect.Call(d.window, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
+		return
+	}
+	moveWindow.Call(d.host, 0, 0, uintptr(bounds.Right), uintptr(bounds.Bottom), 1)
+	moveWindow.Call(d.status, 32, 32, uintptr(max(0, bounds.Right-64)), 56, 1)
+	moveWindow.Call(d.browserButton, 32, 100, 158, 36, 1)
+	if d.controller != nil {
+		if err := setWebViewBounds(d.controller, bounds); err != nil {
+			d.failStartup("无法调整内置窗口。请用浏览器打开。", err)
 		}
 	}
-	if !webview.Embed(d.window) {
-		return errors.New("Windows 工作台无法初始化 WebView2")
+}
+
+func (d *desktop) failStartup(message string, err error) {
+	if d.window == 0 {
+		return
 	}
-	d.webview = webview
-	settings, err := webview.GetSettings()
+	d.failed, d.ready, d.painted = true, false, false
+	killTimer.Call(d.window, startupTimer)
+	setProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewFailed"))), 1)
+	removeProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewReady"))))
+	showWindow.Call(d.host, 0)
+	setWindowText.Call(d.status, uintptr(unsafe.Pointer(desktopString(message))))
+	showWindow.Call(d.status, 5)
+	showWindow.Call(d.browserButton, 5)
 	if err != nil {
-		return err
+		fmt.Fprintln(d.stderr, "Desktop:", err)
 	}
-	err = errors.Join(settings.PutIsWebMessageEnabled(false), settings.PutAreDevToolsEnabled(false),
-		settings.PutIsStatusBarEnabled(false))
-	_ = settings.Release()
-	if err != nil {
-		return err
+}
+
+func (d *desktop) openBrowser() {
+	if err := openDashboardBrowser(d.url, d.stderr); err != nil {
+		showDesktopError(err)
 	}
-	webview.Resize()
-	core, err := webview.GetController().GetCoreWebView2()
-	if err != nil {
-		return err
-	}
-	defer core.Release()
-	return core.Navigate(d.url)
 }
 
 func (d *desktop) run(ctx context.Context) error {
@@ -268,7 +296,7 @@ func (d *desktop) run(ctx context.Context) error {
 }
 
 func (d *desktop) trayData() desktopNotifyIcon {
-	icon := desktopNotifyIcon{window: d.window, id: trayID, flags: 1 | 2 | 4, callback: trayMessage, icon: d.icon}
+	icon := desktopNotifyIcon{window: d.window, id: trayID, flags: 1 | 2 | 4, callback: trayMessage, icon: d.smallIcon}
 	icon.size = uint32(unsafe.Sizeof(icon))
 	copy(icon.tip[:], windows.StringToUTF16(desktopTitle))
 	return icon
@@ -287,17 +315,12 @@ func (d *desktop) removeTray() {
 	if d.inTray {
 		icon := d.trayData()
 		notifyIcon.Call(2, uintptr(unsafe.Pointer(&icon))) // NIM_DELETE
+		removeProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.TrayReady"))))
 		d.inTray = false
 	}
 }
 
 func (d *desktop) open() {
-	if d.webview == nil {
-		if err := openDashboardBrowser(d.url, d.stderr); err != nil {
-			showDesktopError(err)
-		}
-		return
-	}
 	iconic, _, _ := isIconic.Call(d.window)
 	mode := uintptr(5) // SW_SHOW
 	if iconic != 0 {
@@ -314,6 +337,7 @@ func (d *desktop) showMenu() {
 	}
 	defer destroyMenu.Call(menu)
 	appendMenu.Call(menu, 0, openCommand, uintptr(unsafe.Pointer(desktopString("打开工作台"))))
+	appendMenu.Call(menu, 0, browserCommand, uintptr(unsafe.Pointer(desktopString("用浏览器打开"))))
 	appendMenu.Call(menu, 0x800, 0, 0) // MF_SEPARATOR
 	appendMenu.Call(menu, 0, quitCommand, uintptr(unsafe.Pointer(desktopString("退出"))))
 	var point desktopPoint
@@ -332,16 +356,22 @@ func (d *desktop) showMenu() {
 func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr) uintptr {
 	switch message {
 	case 0x0002: // WM_DESTROY
+		killTimer.Call(window, startupTimer)
+		d.closeWebView()
 		d.removeTray()
 		d.window = 0
 		postQuit.Call(0)
 		return 0
+	case 0x0003: // WM_MOVE
+		if d.controller != nil {
+			_ = d.controller.NotifyParentWindowPositionChanged()
+		}
 	case 0x0005: // WM_SIZE
-		if d.webview != nil && wparam != 1 {
-			d.webview.Resize()
+		if d.host != 0 && wparam != 1 {
+			d.resize()
 		}
 	case 0x0010: // WM_CLOSE
-		if d.inTray && d.webview != nil {
+		if d.inTray {
 			showWindow.Call(window, 0) // SW_HIDE
 		} else {
 			destroyWindow.Call(window)
@@ -355,7 +385,33 @@ func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr)
 		case quitCommand:
 			destroyWindow.Call(window)
 			return 0
+		case browserCommand:
+			d.openBrowser()
+			return 0
 		}
+	case 0x0113: // WM_TIMER
+		if wparam == startupTimer && !d.painted && !d.failed {
+			d.failStartup("内置工作台加载超时。请用浏览器打开。", errors.New("WebView2 startup timed out"))
+			return 0
+		}
+	case desktopMessageWebReady:
+		if !d.failed && d.controller != nil {
+			d.resize()
+			if !d.failed {
+				d.ready = true
+				showWindow.Call(d.status, 0)
+				showWindow.Call(d.browserButton, 0)
+				showWindow.Call(d.host, 5)
+			}
+		}
+		return 0
+	case desktopMessageWebPainted:
+		if d.ready {
+			d.painted = true
+			killTimer.Call(d.window, startupTimer)
+			setProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewReady"))), 1)
+		}
+		return 0
 	case trayMessage:
 		switch lparam {
 		case 0x0202: // WM_LBUTTONUP
@@ -367,7 +423,7 @@ func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr)
 	}
 	if d.taskbarCreated != 0 && uintptr(message) == d.taskbarCreated {
 		d.addTray()
-		if !d.inTray && d.webview != nil {
+		if !d.inTray {
 			d.open()
 		}
 		return 0
