@@ -39,10 +39,12 @@ type dashboard struct {
 }
 
 type dashboardConfig struct {
-	Config   Config `json:"config"`
-	Revision string `json:"revision"`
-	Path     string `json:"path"`
-	Version  string `json:"version"`
+	Config             Config `json:"config"`
+	Revision           string `json:"revision"`
+	Path               string `json:"path"`
+	Version            string `json:"version"`
+	Portable           bool   `json:"portable"`
+	WindowsCredentials bool   `json:"windowsCredentials"`
 }
 
 func launchDashboard(ctx context.Context, path string, args []string, out, stderr io.Writer) error {
@@ -125,6 +127,9 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("GET /api/sample", d.sample)
 	mux.HandleFunc("POST /api/sample", d.installSample)
 	mux.HandleFunc("POST /api/check-tool", d.checkTool)
+	mux.HandleFunc("POST /api/mysql/ping", d.pingMySQL)
+	mux.HandleFunc("POST /api/workspace", d.createWorkspace)
+	mux.HandleFunc("PUT /api/mysql/password", d.setMySQLPassword)
 	mux.HandleFunc("GET /api/stats", d.stats)
 	mux.HandleFunc("POST /api/run", d.run)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +157,7 @@ func catalogRevision(config Config) string {
 }
 
 func (d *dashboard) snapshot(cfg Config) dashboardConfig {
-	return dashboardConfig{Config: cfg, Revision: catalogRevision(cfg), Path: d.path, Version: version}
+	return dashboardConfig{Config: cfg, Revision: catalogRevision(cfg), Path: d.path, Version: version, Portable: isWorkspace(d.path), WindowsCredentials: runtime.GOOS == "windows"}
 }
 
 func dashboardJSON(w http.ResponseWriter, status int, v any) {
@@ -199,6 +204,10 @@ func (d *dashboard) putCatalog(w http.ResponseWriter, r *http.Request) {
 		if catalogRevision(*current) != input.Revision {
 			return errStaleCatalog
 		}
+		if isWorkspace(d.path) {
+			base := filepath.Dir(d.path)
+			rebaseTools(input.Config.Tools, base, base)
+		}
 		*current = input.Config
 		return nil
 	})
@@ -226,7 +235,23 @@ func (d *dashboard) clients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *dashboard) sample(w http.ResponseWriter, r *http.Request) {
-	dashboardJSON(w, http.StatusOK, dashboardSample(d.exe))
+	dashboardJSON(w, http.StatusOK, dashboardSample(d.sampleExecutable()))
+}
+
+func (d *dashboard) sampleExecutable() string {
+	if isWorkspace(d.path) {
+		return portableExecutable(d.exe, filepath.Dir(d.path))
+	}
+	return d.exe
+}
+
+func (d *dashboard) createWorkspace(w http.ResponseWriter, r *http.Request) {
+	path := nearbyWorkspace(d.exe)
+	if err := createWorkspace(d.path, path); err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	dashboardJSON(w, http.StatusOK, map[string]string{"path": path})
 }
 
 func (d *dashboard) installSample(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +268,7 @@ func (d *dashboard) installSample(w http.ResponseWriter, r *http.Request) {
 		if catalogRevision(*current) != input.Revision {
 			return errStaleCatalog
 		}
-		flow = addDashboardSample(current, d.exe)
+		flow = addDashboardSample(current, d.sampleExecutable())
 		updated = *current
 		return nil
 	})

@@ -306,3 +306,30 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             dashboard.wait(timeout=10)
 
 print("Dashboard, sample reload and collisions, command preview, offline manual, and client setup passed.")
+
+
+# Move a workspace between directories using the built executable and verify the
+# tool registered against the previous absolute path still runs.
+import shutil
+
+with tempfile.TemporaryDirectory(prefix="MCP Portable ") as tmp:
+    original = Path(tmp) / "original"
+    original.mkdir()
+    binary = original / EXE.name
+    shutil.copy2(EXE, binary)
+    config_path = original / "local-mcp-workspace.json"
+    config_path.write_text('{"version":1,"tools":[],"flows":[]}', encoding="utf-8")
+    env = dict(os.environ)
+    env.pop("LOCAL_MCP_KIT_CONFIG", None)
+    subprocess.run(
+        [str(binary), "add", "version_tool", "--description", "Portable command", "--", str(binary), "version"],
+        check=True, capture_output=True, env=env,
+    )
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert not Path(saved["tools"][0]["target"]).is_absolute(), saved
+    moved = original.rename(Path(tmp) / "moved")
+    moved_binary = moved / EXE.name
+    result = subprocess.check_output([str(moved_binary), "run", "version_tool"], env=env)
+    assert json.loads(result)["stdout"].strip() == (ROOT / "VERSION").read_text().strip()
+
+print("Portable workspace automatically loaded after moving the whole directory.")

@@ -151,3 +151,5 @@ kbd { font-family: var(--mono); color: var(--accent); border: 1px solid var(--li
 @media (max-width: 390px) {
   .topline { flex-wrap: wrap; }
 }
+
+.tag.mysql { color: #244c75; background: #e7f1fc; }

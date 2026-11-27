@@ -3,8 +3,8 @@
 const content = document.querySelector("#content");
 const dialog = document.querySelector("#dialog");
 const dialogContent = document.querySelector("#dialog-content");
-const titles = { tools: "工具库", flows: "可视化编排", context: "资源与模板", stats: "调用统计", clients: "客户端接入", advanced: "高级模式" };
-const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", flow: "工作流" };
+const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "资源与模板", stats: "调用统计", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
+const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: "MySQL", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
 const fragment = new URLSearchParams(location.hash.slice(1)).get("key");
@@ -117,6 +117,8 @@ async function api(route, method = "GET", data) {
 
 function updateSnapshot(snapshot) {
   state.config = snapshot.config;
+  state.windowsCredentials = snapshot.windowsCredentials;
+  state.portable = snapshot.portable;
   state.revision = snapshot.revision;
   state.path = snapshot.path;
   document.querySelector("#version").textContent = "v" + snapshot.version;
@@ -167,10 +169,12 @@ function render() {
   });
   switch (state.page) {
     case "tools": renderTools(); break;
+    case "connections": renderConnections(); break;
     case "flows": renderFlows(); break;
     case "context": renderContext(); break;
     case "stats": renderStats(); break;
     case "clients": renderClients(); break;
+    case "workspace": renderWorkspace(); break;
     case "advanced": renderAdvanced(); break;
   }
 }
@@ -189,7 +193,7 @@ function toolCard(entry, isFlow = false) {
     node("h2", "", entry.name), node("p", "", entry.description),
     node("small", "caption", isFlow ? entry.steps.length + " 个步骤" : (Object.keys(entry.inputs || {}).length + " 个参数")),
     node("div", "actions",
-      button(isFlow ? "打开编排" : "编辑", () => isFlow ? editFlow(entry) : editTool(entry), "small"),
+      button(isFlow ? "打开编排" : "编辑", () => isFlow ? editFlow(entry) : entry.kind === "mysql" ? editQuery(entry) : editTool(entry), "small"),
       button("试运行", () => tryRun(state.config, entry), "small"),
       button("移除", () => removeEntry(entry.name, isFlow), "small danger")));
 }
@@ -227,13 +231,13 @@ async function loadSample(event) {
 function renderTools() {
   const items = state.config.tools;
   const add = () => editTool(null);
-  const head = heading("工具库", "把本机命令、Python 脚本和 JAR 注册成 MCP 工具。",
-    items.length ? button("载入示例", loadSample) : null, button("＋ 添加工具", add, "primary"));
+  const head = heading("工具库", "将本地命令和数据库查询注册成 MCP 工具。",
+    items.length ? button("载入示例", loadSample) : null, button("添加 MySQL 查询", () => editQuery()), button("＋ 添加本地命令", add, "primary"));
   const failure = errorBox();
   failure.id = "sample-error";
   if (!items.length) {
     content.replaceChildren(head, empty("▦", "还没有工具", "添加一个本机程序，或载入内置文本示例体验编排。",
-      button("添加第一个工具", add, "primary"), button("载入示例", loadSample)), failure);
+      button("添加第一个本地命令", add, "primary"), button("载入示例", loadSample)), failure);
     return;
   }
   const search = input("", "搜索工具名称或说明", "search");
@@ -302,7 +306,7 @@ function withEntry(key, entry, previous) {
 }
 
 function editTool(original) {
-  openDialog(original ? "编辑工具" : "添加工具", () => {
+  openDialog(original ? "编辑本地命令" : "添加本地命令", () => {
     const source = original || {};
     const name = input(source.name, "如 normalize_text");
     name.readOnly = Boolean(original);
@@ -407,7 +411,7 @@ function editTool(original) {
       }
     }, "primary");
     const form = node("div", "form-stack",
-      node("div", "grid-two", field("工具名称", name), field("程序类型", type)),
+      node("div", "grid-two", field("工具名称", name), field("启动模板", type)),
       field("工具说明", description), targetField,
       argField, node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       advanced, error, preview, node("div", "dialog-footer", button("取消", () => dialog.close()), check, submit));
@@ -452,6 +456,7 @@ function showRunResult(element, data) {
   if (result.stdout) sections.push(node("h3", "", "标准输出"), node("pre", "", result.stdout));
   if (result.stderr) sections.push(node("h3", "", "标准错误"), node("pre", "", result.stderr));
   if (result.completedSteps?.length) sections.push(node("p", "", "已完成 " + result.completedSteps.join(" → ")));
+  if (result.skippedSteps?.length) sections.push(node("p", "", "条件跳过 " + result.skippedSteps.join("、")));
   if (result.failedStep) sections.push(node("p", "error", "失败步骤 " + result.failedStep));
   if (result.truncated) sections.push(node("p", "notice", "输出已截断。"));
   element.replaceChildren(node("div", result.error ? "error" : "notice",
@@ -588,7 +593,8 @@ function renderFlowEditor() {
       const title = button("", () => choose(index));
       title.className = "step-select";
       title.setAttribute("aria-pressed", String(index === editor.selected));
-      title.append(node("strong", "", step.tool), node("small", "", step.id + " · " + kindNames[getTool(step)?.kind]));
+      title.append(node("strong", "", step.condition ? (step.condition.assert ? "断言" : "判断") : step.tool),
+        node("small", "", step.id + (step.when ? " · 有执行条件" : "")));
       const up = button("↑", () => reorder(index, index - 1), "small", "上移 " + step.id);
       const down = button("↓", () => reorder(index, index + 1), "small", "下移 " + step.id);
       up.disabled = index === 0;
@@ -628,7 +634,7 @@ function renderFlowEditor() {
         return;
       }
       for (const item of flow.steps) {
-        for (const binding of Object.values(item.with || {})) {
+        for (const binding of stepReferences(item)) {
           if (binding?.step === step.id) binding.step = next;
         }
       }
@@ -637,33 +643,41 @@ function renderFlowEditor() {
       drawCanvas();
       drawInspector();
     });
-    step.with ||= {};
-    const bindings = Object.entries(tool?.inputs || {}).map(([key, param]) =>
-      bindingEditor(flow, editor.selected, step, key, param, mark));
+    let settings;
+    if (step.condition) {
+      settings = conditionFields(flow, editor.selected, step, mark, () => { drawCanvas(); drawInspector(); });
+    } else {
+      step.with ||= {};
+      const bindings = Object.entries(tool?.inputs || {}).map(([key, param]) =>
+        bindingEditor(flow, editor.selected, step, key, param, mark));
+      settings = node("div", "form-stack", node("p", "", tool?.description),
+        gateFields(flow, editor.selected, step, () => { mark(); drawCanvas(); }),
+        node("h3", "", "参数绑定"), ...(bindings.length ? bindings : [node("p", "", "这个工具没有必填参数。")]));
+    }
     const remove = button("移除此步骤", () => {
-      const used = flow.steps.some(item => Object.values(item.with || {}).some(binding => binding?.step === step.id));
+      const used = flow.steps.some(item => stepReferences(item).some(binding => binding?.step === step.id));
       if (used && !confirm("后续步骤仍引用此步骤。移除后需要重新绑定这些参数。继续？")) return;
       flow.steps.splice(editor.selected, 1);
       mark();
       choose(Math.max(0, Math.min(editor.selected, flow.steps.length - 1)));
     }, "small danger");
     inspector.replaceChildren(node("div", "panel-head", node("h2", "", "步骤设置"), remove),
-      field("步骤 ID", stepName), renameError, node("p", "", tool?.description),
-      node("h3", "", "参数绑定"), ...(bindings.length ? bindings : [node("p", "", "这个工具没有必填参数。")]));
+      field("步骤 ID", stepName), renameError, settings);
   }
 
-  const picker = select([["", "选择要加入的本机工具"], ...toolOptions], "");
-  picker.setAttribute("aria-label", "选择要加入的本机工具");
+  const picker = select([["", "选择工具或判断步骤"], ...toolOptions, [":condition", "判断 / 断言"]], "");
+  picker.setAttribute("aria-label", "选择工具或判断步骤");
   const add = button("＋ 加入步骤", () => {
     if (!picker.value) return;
     let number = 1;
     while (flow.steps.some(step => step.id === "step_" + number)) number++;
-    flow.steps.push({ id: "step_" + number, tool: picker.value, with: {} });
+    const id = "step_" + number;
+    flow.steps.push(picker.value === ":condition" ?
+      { id, condition: { type: "number", op: "eq" } } : { id, tool: picker.value, with: {} });
     mark();
     choose(flow.steps.length - 1);
   });
   add.disabled = true;
-  picker.disabled = !toolOptions.length;
   picker.addEventListener("change", () => { add.disabled = !picker.value; });
   const build = () => {
     update();
@@ -702,8 +716,7 @@ function renderFlowEditor() {
     metadata, errors,
     node("div", "editor-split", node("section", "panel panel-pad",
       node("div", "panel-head", node("h2", "", "流程画布")), canvas,
-      toolOptions.length ? node("div", "grid-two flow-add", picker, add) :
-        node("div", "flow-add", button("前往工具库添加工具", () => page("tools")))), inspector));
+      node("div", "grid-two flow-add", picker, add)), inspector));
   drawCanvas();
   drawInspector();
 }
@@ -750,26 +763,33 @@ function bindingEditor(flow, index, step, key, param, mark) {
       options.append(field("工作流入参", choose));
     }
     if (mode.value === "output") {
-      const ids = [["", "选择前序步骤"], ...earlier.map(item => [item.id, item.id + " · " + item.tool])];
+      const ids = [["", "选择前序步骤"], ...earlier.map(item => [item.id, item.id + " · " + (item.condition ? "判断" : item.tool)])];
       if (previous?.step && !earlier.some(item => item.id === previous.step)) ids.push([previous.step, previous.step + "（请调整顺序或重新绑定）"]);
       const source = select(ids, previous?.step || "");
       const outputs = [["json", "JSON 值或字段"]];
       if (param.type === "string") outputs.unshift(["stdout", "标准输出"], ["stderr", "标准错误"]);
       const stream = select(outputs, previous?.output || (param.type === "string" ? "stdout" : "json"));
-      const jsonField = input(previous?.field, "留空读取整个 JSON 标量");
-      const jsonLabel = field("顶层 JSON 字段", jsonField);
+      const pathMode = select([["field", "顶层字段"], ["pointer", "JSON Pointer"]], previous?.pointer !== undefined ? "pointer" : "field");
+      const modeLabel = field("JSON 取值方式", pathMode);
+      const jsonField = input(previous?.pointer ?? previous?.field, "留空读取整个 JSON 标量");
+      const jsonLabel = field("JSON 字段或路径", jsonField);
+      const sync = () => {
+        modeLabel.hidden = jsonLabel.hidden = stream.value !== "json";
+        jsonField.placeholder = pathMode.value === "pointer" ? "如 /first/total" : "留空读取整个 JSON 标量";
+      };
       const apply = () => {
-        jsonLabel.hidden = stream.value !== "json";
+        sync();
         if (!source.value) { assign(undefined); return; }
         const value = { step: source.value, output: stream.value };
-        if (stream.value === "json" && jsonField.value !== "") value.field = jsonField.value;
+        if (stream.value === "json" && jsonField.value !== "") value[pathMode.value] = jsonField.value;
         assign(value);
       };
       source.addEventListener("change", apply);
       stream.addEventListener("change", apply);
       jsonField.addEventListener("input", apply);
-      jsonLabel.hidden = stream.value !== "json";
-      options.append(field("输出来自", source), field("输出类型", stream), jsonLabel);
+      pathMode.addEventListener("change", apply);
+      sync();
+      options.append(field("输出来自", source), field("输出类型", stream), modeLabel, jsonLabel);
     }
   }
   mode.addEventListener("change", () => { assign(undefined); fields(); });
@@ -1050,3 +1070,241 @@ document.addEventListener("keydown", ev => {
     openPalette();
   }
 });
+
+function renderConnections() {
+  const add = () => editMySQLConnection();
+  const head = heading("开发连接", "保存一次 MySQL 连接，多个查询和工作流可以复用。", button("＋ MySQL 连接", add, "primary"));
+  const items = (state.config.mysql || []).map(connection => node("article", "panel tool-card",
+    node("span", "tag mysql", "MySQL"), node("h2", "", connection.name),
+    node("p", "", connection.host + ":" + (connection.port || 3306) + " · " + connection.database),
+    node("div", "actions",
+      button("编辑连接", () => editMySQLConnection(connection), "small"),
+      button("写查询", () => editQuery(null, connection.name), "small"),
+      button("移除", async () => {
+        if (!confirm("移除连接 " + connection.name + "？")) return;
+        const draft = copy(state.config);
+        draft.mysql = draft.mysql.filter(item => item.name !== connection.name);
+        try {
+          await save(draft);
+          render();
+        } catch (err) {
+          openDialog("无法移除", () => node("p", "error",
+            "请先检查是否还有查询在使用这个连接。\n" + localError(err)));
+        }
+      }, "small danger"))));
+  content.replaceChildren(head, items.length ? node("div", "cards", ...items) :
+    empty("◫", "还没有连接", "添加 MySQL 后，在工具库里写一条查询，保存后即可加入流程。"));
+}
+
+function editMySQLConnection(original, afterSave) {
+  let savedName = original?.name;
+  openDialog(original ? "编辑 MySQL 连接" : "添加 MySQL 连接", () => {
+    const name = input(original?.name, "如 orders_test");
+    name.readOnly = Boolean(savedName);
+    const host = input(original?.host || "127.0.0.1");
+    const port = input(original?.port || 3306, "", "number");
+    const database = input(original?.database, "如 orders");
+    const user = input(original?.user, "如 reader");
+    const passwordEnv = input(original?.passwordEnv, "如 ORDERS_DB_PASSWORD");
+    const password = input("", "留空保留已保存密码", "password");
+    password.autocomplete = "new-password";
+    const plain = input("", "", "checkbox");
+    plain.checked = Boolean(original?.localNoTls);
+    const error = errorBox();
+    const connection = () => {
+      if (!validName.test(name.value.trim())) throw new Error("连接名称需以小写字母开头。");
+      if (!database.value.trim() || !user.value.trim()) throw new Error("请输入数据库名和用户名。");
+      return { name: name.value.trim(), host: host.value.trim(), port: Number(port.value || 3306),
+        database: database.value.trim(), user: user.value.trim(), passwordEnv: passwordEnv.value.trim(), localNoTls: plain.checked };
+    };
+    const ping = button("测试连接", async () => {
+      ping.disabled = true;
+      showError(error);
+      try {
+        await api("mysql/ping", "POST", { connection: connection(), password: password.value });
+        toast("MySQL 连接成功。");
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        ping.disabled = false;
+      }
+    });
+    const commit = button("保存连接", async () => {
+      commit.disabled = ping.disabled = true;
+      showError(error);
+      try {
+        const entry = connection();
+        if (password.value && entry.passwordEnv) throw new Error("请只选择一种密码来源。");
+        await save(applyNameChange(copy(state.config), "mysql", savedName, entry));
+        savedName = entry.name;
+        name.readOnly = true;
+        if (password.value) {
+          await api("mysql/password", "PUT", { connection: entry, password: password.value });
+          password.value = "";
+        }
+        dialog.close();
+        if (afterSave) afterSave(entry.name);
+        else render();
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        commit.disabled = ping.disabled = false;
+      }
+    }, "primary");
+    const forget = savedName && state.windowsCredentials && button("清除本机密码", async () => {
+      if (!confirm("清除这条连接保存在本机的密码？")) return;
+      try {
+        await api("mysql/password", "PUT", { connection: original, password: "" });
+        password.value = "";
+        toast("已清除本机密码。");
+      } catch (err) {
+        showError(error, localError(err));
+      }
+    }, "small");
+    return node("div", "form-stack",
+      field("连接名称", name),
+      node("div", "grid-two", field("主机", host), field("端口", port)),
+      node("div", "grid-two", field("数据库名", database), field("用户名", user)),
+      state.windowsCredentials ? field("数据库密码", password, "由当前 Windows 用户加密保存。导出的配置不含密码。") :
+        field("密码环境变量", passwordEnv, "输入变量名称。启动工作台与 MCP 服务的进程都须能读取此变量。"),
+      node("details", "", node("summary", "", "高级连接选项"),
+        node("div", "form-stack",
+          state.windowsCredentials && field("密码环境变量", passwordEnv, "也可由进程环境提供密码。"),
+          node("label", "actions", plain, "对本机数据库关闭 TLS（仅 127.0.0.1 或 ::1）"),
+          forget)),
+      error, node("div", "dialog-footer", button("取消", () => dialog.close()), ping, commit));
+  });
+}
+
+function editQuery(original, connectionName) {
+  const connections = state.config.mysql || [];
+  if (connections.length === 0) {
+    editMySQLConnection(null, name => editQuery(null, name));
+    return;
+  }
+  openDialog(original ? "编辑 MySQL 查询" : "添加 MySQL 查询", () => {
+    const name = input(original?.name, "如 query_order");
+    name.readOnly = Boolean(original);
+    const description = input(original?.description, "如 按订单号查金额");
+    const connection = select(connections.map(c => [c.name, c.name]), original?.connection || connectionName || connections[0].name);
+    const sql = textarea(original?.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
+    sql.spellcheck = false;
+    const order = input((original?.bind || []).join(", "), "如 order_id, status");
+    const parameters = parameterEditor(original?.inputs);
+    const timeout = input(original?.timeoutSeconds || "", "默认 20", "number");
+    const error = errorBox();
+    const build = () => {
+      const toolName = name.value.trim();
+      checkIdentity(toolName, description.value);
+      const query = { name: toolName, kind: "mysql", description: description.value.trim(), connection: connection.value,
+        sql: sql.value, inputs: parameters.read(), bind: order.value.split(",").map(v => v.trim()).filter(Boolean) };
+      if (timeout.value) query.timeoutSeconds = Number(timeout.value);
+      return [query, withEntry("tools", query, original?.name)];
+    };
+    const commit = button("保存查询", async () => {
+      showError(error);
+      commit.disabled = true;
+      try {
+        await save(build()[1]);
+        dialog.close();
+        render();
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        commit.disabled = false;
+      }
+    }, "primary");
+    return node("div", "form-stack",
+      node("div", "grid-two", field("工具名称", name), field("连接", connection)),
+      field("工具说明", description),
+      field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。"),
+      node("div", "", node("h3", "", "MCP 入参"), parameters.element),
+      field("SQL 参数顺序", order, "按问号出现顺序填写参数名，用逗号分隔。没有问号时留空。"),
+      node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout))),
+      error, node("div", "dialog-footer", button("取消", () => dialog.close()), commit));
+  });
+}
+
+function stepReferences(step) {
+  return [...Object.values(step.with || {}), step.condition?.left, step.condition?.right, step.when];
+}
+
+function conditionFields(flow, index, step, mark, refresh) {
+  const value = step.condition;
+  const type = select(Object.entries(valueTypes), value.type);
+  const options = [["eq", "等于"], ["ne", "不等于"]];
+  if (value.type === "integer" || value.type === "number") {
+    options.push(["gt", "大于"], ["ge", "大于或等于"], ["lt", "小于"], ["le", "小于或等于"]);
+  }
+  const op = select(options, value.op);
+  const assert = input("", "", "checkbox");
+  assert.checked = Boolean(value.assert);
+  type.addEventListener("change", () => {
+    value.type = type.value;
+    value.op = "eq";
+    delete value.left;
+    delete value.right;
+    mark();
+    refresh();
+  });
+  op.addEventListener("change", () => { value.op = op.value; mark(); });
+  assert.addEventListener("change", () => { value.assert = assert.checked; mark(); refresh(); });
+  const param = { type: value.type };
+  const operands = { with: value };
+  return node("div", "form-stack",
+    node("div", "grid-two", field("比较类型", type), field("运算符", op)),
+    node("div", "", node("h3", "", "左值"), bindingEditor(flow, index, operands, "left", param, mark)),
+    node("div", "", node("h3", "", "右值"), bindingEditor(flow, index, operands, "right", param, mark)),
+    node("label", "actions", assert, "判断为假时使工作流失败"));
+}
+
+function gateFields(flow, index, step, mark) {
+  const conditions = flow.steps.slice(0, index).filter(candidate => candidate.condition);
+  if (conditions.length === 0 && !step.when) return null;
+  const options = [["", "总是执行"], ...conditions.map(candidate => [candidate.id, candidate.id])];
+  if (step.when && !conditions.some(candidate => candidate.id === step.when.step)) {
+    options.push([step.when.step, step.when.step + "（请调整顺序或重新选择）"]);
+  }
+  const source = select(options, step.when?.step || "");
+  const expected = select([["true", "判断为真"], ["false", "判断为假"]], String(step.when?.pass ?? true));
+  const expectedField = field("执行时机", expected);
+  const update = () => {
+    expectedField.hidden = !source.value;
+    if (source.value) step.when = { step: source.value, pass: expected.value === "true" };
+    else delete step.when;
+    mark();
+  };
+  expectedField.hidden = !source.value;
+  source.addEventListener("change", update);
+  expected.addEventListener("change", update);
+  return node("div", "grid-two", field("执行条件", source), expectedField);
+}
+
+function renderWorkspace() {
+  const result = node("div", "form-stack");
+  const error = errorBox();
+  const create = button("在 EXE 旁创建便携工作区", async () => {
+    create.disabled = true;
+    showError(error);
+    try {
+      const workspace = await api("workspace", "POST");
+      result.replaceChildren(node("p", "notice", "已复制当前配置。关闭工作台后，重新双击同目录的 EXE 即可打开便携工作区。"),
+        node("pre", "", workspace.path));
+    } catch (err) {
+      showError(error, localError(err));
+      create.disabled = false;
+    }
+  }, "primary");
+  const steps = node("ol", "form-stack",
+    node("li", "", "把 EXE、local-mcp-workspace.json、需要的脚本或 JAR 放在同一文件夹。"),
+    node("li", "", "编辑本地工具时使用目录里的相对路径，例如 tools/report.py 和 tools/report.jar。"),
+    node("li", "", "复制文件夹后打开目标机器上的 EXE，再到「客户端接入」复制新位置的配置。"));
+  content.replaceChildren(heading("工作区", "把工具配置、脚本和流程放进同一个文件夹。"),
+    node("section", "panel panel-pad form-stack",
+      node("h2", "", state.portable ? "当前使用便携工作区" : "当前配置"),
+      node("code", "subtle", state.path),
+      !state.portable && node("div", "actions", create), error, result),
+    node("section", "panel panel-pad client-card",
+      node("h2", "", "如何迁移"), steps,
+      node("p", "", "目标机器仍需能运行所选版本的 Python 或 Java，并能访问数据库。Windows 本机密码需重新填写，也可以使用环境变量。")));
+}

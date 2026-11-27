@@ -33,7 +33,10 @@ type Tool struct {
 	Description string               `json:"description"`
 	Inputs      map[string]Parameter `json:"inputs,omitempty"`
 	Kind        string               `json:"kind"`
-	Target      string               `json:"target"`
+	Target      string               `json:"target,omitempty"`
+	Connection  string               `json:"connection,omitempty"`
+	SQL         string               `json:"sql,omitempty"`
+	Bind        []string             `json:"bind,omitempty"`
 	Runtime     string               `json:"runtime,omitempty"`
 	Args        []string             `json:"args,omitempty"`
 	Stdin       string               `json:"stdin,omitempty"`
@@ -51,25 +54,29 @@ type Flow struct {
 }
 
 type Step struct {
-	ID   string                     `json:"id"`
-	Tool string                     `json:"tool"`
-	With map[string]json.RawMessage `json:"with,omitempty"`
+	ID        string                     `json:"id"`
+	Tool      string                     `json:"tool,omitempty"`
+	Condition *Condition                 `json:"condition,omitempty"`
+	When      *Gate                      `json:"when,omitempty"`
+	With      map[string]json.RawMessage `json:"with,omitempty"`
 }
 
 // An object in a step's with map is a reference; scalar values are literals.
 type Reference struct {
-	Input  string  `json:"input,omitempty"`
-	Step   string  `json:"step,omitempty"`
-	Output string  `json:"output,omitempty"`
-	Field  *string `json:"field,omitempty"`
+	Input   string  `json:"input,omitempty"`
+	Step    string  `json:"step,omitempty"`
+	Output  string  `json:"output,omitempty"`
+	Field   *string `json:"field,omitempty"`
+	Pointer *string `json:"pointer,omitempty"`
 }
 
 type Config struct {
-	Version   int        `json:"version"`
-	Tools     []Tool     `json:"tools"`
-	Flows     []Flow     `json:"flows"`
-	Prompts   []Prompt   `json:"prompts,omitempty"`
-	Resources []Resource `json:"resources,omitempty"`
+	Version   int               `json:"version"`
+	Tools     []Tool            `json:"tools"`
+	Flows     []Flow            `json:"flows"`
+	Prompts   []Prompt          `json:"prompts,omitempty"`
+	Resources []Resource        `json:"resources,omitempty"`
+	MySQL     []MySQLConnection `json:"mysql,omitempty"`
 }
 
 func emptyConfig() Config {
@@ -164,6 +171,19 @@ func (cfg Config) validate() error {
 	if cfg.Tools == nil || cfg.Flows == nil {
 		return errors.New("tools and flows must be arrays")
 	}
+	connections := make(map[string]bool)
+	if len(cfg.MySQL) > maxTools {
+		return errors.New("too many MySQL connections")
+	}
+	for _, connection := range cfg.MySQL {
+		if err := connection.validate(); err != nil {
+			return fmt.Errorf("MySQL connection %q: %w", connection.Name, err)
+		}
+		if connections[connection.Name] {
+			return fmt.Errorf("duplicate MySQL connection %q", connection.Name)
+		}
+		connections[connection.Name] = true
+	}
 	names := make(map[string]bool)
 	tools := make(map[string]Tool)
 	for _, tool := range cfg.Tools {
@@ -172,6 +192,9 @@ func (cfg Config) validate() error {
 		}
 		if err := tool.validate(); err != nil {
 			return fmt.Errorf("tool %s: %w", tool.Name, err)
+		}
+		if tool.Kind == "mysql" && !connections[tool.Connection] {
+			return fmt.Errorf("tool %s references unknown MySQL connection %q", tool.Name, tool.Connection)
 		}
 		tools[tool.Name] = tool
 	}
@@ -203,6 +226,12 @@ func validateEntry(name, description string, inputs map[string]Parameter, seen m
 }
 
 func (tool Tool) validate() error {
+	if tool.Kind == "mysql" {
+		return tool.validateMySQL()
+	}
+	if tool.Connection != "" || tool.SQL != "" || len(tool.Bind) != 0 {
+		return errors.New("SQL settings require a MySQL tool")
+	}
 	switch tool.Kind {
 	case "cli":
 		if tool.Runtime != "" {
@@ -257,9 +286,23 @@ func (flow Flow) validate(tools map[string]Tool) error {
 		return fmt.Errorf("expected 1–%d steps", maxSteps)
 	}
 	seen := make(map[string]bool)
+	conditions := make(map[string]bool)
 	for _, step := range flow.Steps {
 		if !namePattern.MatchString(step.ID) || seen[step.ID] {
 			return fmt.Errorf("invalid or duplicate step ID %q", step.ID)
+		}
+		if step.When != nil && !conditions[step.When.Step] {
+			return fmt.Errorf("step %s: gate must point to a previous unguarded condition", step.ID)
+		}
+		if step.Condition != nil {
+			if step.Tool != "" || len(step.With) != 0 || step.When != nil {
+				return fmt.Errorf("step %s: a condition step cannot also launch a tool or have a gate", step.ID)
+			}
+			if err := step.Condition.validate(flow.Inputs, seen); err != nil {
+				return fmt.Errorf("step %s: %w", step.ID, err)
+			}
+			seen[step.ID], conditions[step.ID] = true, true
+			continue
 		}
 		tool, ok := tools[step.Tool]
 		if !ok {
@@ -295,7 +338,7 @@ func validateBinding(raw json.RawMessage, want string, inputs map[string]Paramet
 	}
 	if ref.Input != "" {
 		input, ok := inputs[ref.Input]
-		if !ok || ref.Step != "" || ref.Output != "" || ref.Field != nil {
+		if !ok || ref.Step != "" || ref.Output != "" || ref.Field != nil || ref.Pointer != nil {
 			return fmt.Errorf("invalid workflow input reference %q", ref.Input)
 		}
 		if input.Type != want && !(input.Type == "integer" && want == "number") {
@@ -308,11 +351,13 @@ func validateBinding(raw json.RawMessage, want string, inputs map[string]Paramet
 	}
 	switch ref.Output {
 	case "stdout", "stderr":
-		if want == "string" && ref.Field == nil {
+		if want == "string" && ref.Field == nil && ref.Pointer == nil {
 			return nil
 		}
 	case "json":
-		return nil
+		if ref.Pointer == nil || (ref.Field == nil && (*ref.Pointer == "" || strings.HasPrefix(*ref.Pointer, "/"))) {
+			return nil
+		}
 	}
 	return fmt.Errorf("invalid output binding %q for %s", ref.Output, want)
 }

@@ -50,6 +50,29 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o "$exe" .
           python tests/smoke.py "$exe" dist/word-count.jar
 
+      - name: Test MySQL queries and flow conditions
+        if: runner.os == 'Linux'
+        env:
+          MCP_KIT_MYSQL_TEST_PASSWORD: ci-fixture-reader-password
+        run: |
+          docker run --rm -d --name local-mcp-kit-db -p 127.0.0.1:33306:3306 \
+            -e MYSQL_ROOT_PASSWORD=ci-fixture-root-password mysql:8.4
+          trap 'docker stop local-mcp-kit-db >/dev/null' EXIT
+          for i in {1..45}; do
+            if docker exec local-mcp-kit-db mysql --protocol=tcp -uroot -pci-fixture-root-password -e 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec -i local-mcp-kit-db mysql -uroot -pci-fixture-root-password <<'SQL'
+          CREATE DATABASE orders_test;
+          CREATE TABLE orders_test.orders (id INT PRIMARY KEY, total_cents INT NOT NULL);
+          INSERT INTO orders_test.orders VALUES (1, 1299), (2, 999);
+          CREATE USER 'fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
+          GRANT SELECT ON orders_test.* TO 'fixture_reader'@'%';
+          SQL
+          python tests/mysql_smoke.py dist/local-mcp-kit 33306
+
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: test
@@ -88,5 +111,15 @@ jobs:
           GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/local-mcp-kit-windows-x64.exe .
           GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dist/local-mcp-kit-windows-arm64.exe .
           (cd dist && sha256sum *.exe > SHA256SUMS.txt)
-          gh release create "$tag" dist/*.exe dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+          {
+            cat THIRD-PARTY-NOTICES.txt
+            printf '\n--- Go runtime and standard library ---\n'
+            cat "$(go env GOROOT)/LICENSE"
+            for module in github.com/go-sql-driver/mysql filippo.io/edwards25519 golang.org/x/sys golang.org/x/text; do
+              printf '\n--- %s ---\n' "$module"
+              dir="$(go list -m -f '{{.Dir}}' "$module")"
+              cat "$dir/LICENSE"
+            done
+          } > dist/THIRD-PARTY-NOTICES.txt
+          gh release create "$tag" dist/*.exe dist/SHA256SUMS.txt dist/THIRD-PARTY-NOTICES.txt --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Local MCP Kit $tag" --generate-notes

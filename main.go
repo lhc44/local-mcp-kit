@@ -27,6 +27,7 @@ Usage: local-mcp-kit [--config FILE] COMMAND
 
   ui [--no-open]                       Open the local dashboard
   init                                 Create an empty catalog
+  workspace create [DIR]               Copy the catalog into a portable workspace
   add NAME [OPTIONS] -- TARGET [ARGS]   Register an executable, .py or .jar
   flow add FILE [--replace]             Register a sequential workflow JSON
   list                                 List registered tools and workflows
@@ -90,6 +91,26 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		return err
 	}
 	switch command {
+	case "workspace":
+		if len(args) == 0 || len(args) > 2 || args[0] != "create" {
+			return errors.New("usage: workspace create [DIR]")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		dest := nearbyWorkspace(exe)
+		if len(args) == 2 {
+			dest, err = filepath.Abs(filepath.Join(args[1], workspaceFilename))
+			if err != nil {
+				return err
+			}
+		}
+		if err := createWorkspace(path, dest); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, dest)
+		return nil
 	case "ui":
 		return launchDashboard(ctx, path, args, out, stderr)
 	case "demo":
@@ -167,6 +188,14 @@ func catalogPath(option string) (string, error) {
 		option = os.Getenv("LOCAL_MCP_KIT_CONFIG")
 	}
 	if option == "" {
+		if exe, err := os.Executable(); err == nil {
+			candidate := nearbyWorkspace(exe)
+			if _, err := os.Stat(candidate); err == nil {
+				return candidate, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+		}
 		dir, err := os.UserConfigDir()
 		if err != nil {
 			return "", err
@@ -278,6 +307,11 @@ func addTool(path string, args []string, out, stderr io.Writer) error {
 	if tool.Cwd != "" {
 		tool.Cwd = resolvePath(cwd, tool.Cwd)
 	}
+	if isWorkspace(path) {
+		tools := []Tool{tool}
+		rebaseTools(tools, filepath.Dir(path), filepath.Dir(path))
+		tool = tools[0]
+	}
 	err = modify(path, true, func(cfg *Config) error {
 		index := slices.IndexFunc(cfg.Tools, func(entry Tool) bool { return entry.Name == tool.Name })
 		switch {
@@ -342,6 +376,9 @@ func removeEntry(path, name string, out io.Writer) error {
 func checkCatalog(c Catalog, path string, out io.Writer) error {
 	var problems []error
 	for _, tool := range c.config.Tools {
+		if tool.Kind == "mysql" {
+			continue
+		}
 		if _, _, err := tool.launcher(c.base); err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", tool.Name, err))
 		}

@@ -1,0 +1,253 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	mysql "github.com/go-sql-driver/mysql"
+)
+
+const maxQueryRows = 200
+
+var mysqlHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
+var variableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
+var readStatement = regexp.MustCompile(`(?i)^(select|with)\b`)
+
+type MySQLConnection struct {
+	Name        string `json:"name"`
+	Host        string `json:"host"`
+	Port        int    `json:"port,omitempty"`
+	Database    string `json:"database"`
+	User        string `json:"user"`
+	PasswordEnv string `json:"passwordEnv,omitempty"`
+	LocalNoTLS  bool   `json:"localNoTls,omitempty"`
+}
+
+func (c MySQLConnection) validate() error {
+	ip := net.ParseIP(c.Host)
+	if !namePattern.MatchString(c.Name) || (ip == nil && !mysqlHost.MatchString(c.Host)) {
+		return errors.New("connection name or host is invalid")
+	}
+	if c.Port < 0 || c.Port > 65535 {
+		return errors.New("port must be 1–65535, or 0 for 3306")
+	}
+	if strings.TrimSpace(c.Database) == "" || strings.ContainsRune(c.Database, 0) ||
+		strings.TrimSpace(c.User) == "" || strings.ContainsRune(c.User, 0) {
+		return errors.New("database and user are required")
+	}
+	if c.PasswordEnv != "" && !variableName.MatchString(c.PasswordEnv) {
+		return errors.New("invalid password environment variable name")
+	}
+	if c.LocalNoTLS && !ip.IsLoopback() {
+		return errors.New("unencrypted connections require a loopback IP such as 127.0.0.1")
+	}
+	return nil
+}
+
+func (c MySQLConnection) secretPath(catalog string) string {
+	if c.Port == 0 {
+		c.Port = 3306
+	}
+	c.PasswordEnv = ""
+	identity, _ := json.Marshal(c)
+	return filepath.Join(catalog+".mysql", fmt.Sprintf("%x.dat", sha256.Sum256(identity)))
+}
+
+func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) {
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	cfg := mysql.NewConfig()
+	cfg.Net = "tcp"
+	port := c.Port
+	if port == 0 {
+		port = 3306
+	}
+	cfg.Addr = net.JoinHostPort(c.Host, strconv.Itoa(port))
+	cfg.User = c.User
+	cfg.DBName = c.Database
+	if override != "" {
+		cfg.Passwd = override
+	} else if c.PasswordEnv != "" {
+		var present bool
+		cfg.Passwd, present = os.LookupEnv(c.PasswordEnv)
+		if !present {
+			return nil, fmt.Errorf("missing password environment variable %s", c.PasswordEnv)
+		}
+	} else {
+		var err error
+		cfg.Passwd, err = loadMySQLPassword(c.secretPath(catalog))
+		if err != nil {
+			return nil, fmt.Errorf("could not read local MySQL password: %w", err)
+		}
+	}
+	cfg.TLSConfig = "true"
+	if c.LocalNoTLS {
+		cfg.TLSConfig = "false"
+	}
+	cfg.Timeout = 5 * time.Second
+	cfg.Params = map[string]string{"charset": "utf8mb4"}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+func (tool Tool) validateMySQL() error {
+	if tool.Target != "" || tool.Runtime != "" || tool.Stdin != "" || tool.Cwd != "" || tool.Encoding != "" || len(tool.Args) != 0 {
+		return errors.New("MySQL query cannot use command-launch fields")
+	}
+	if !namePattern.MatchString(tool.Connection) || len(tool.SQL) > maxOutput ||
+		!readStatement.MatchString(strings.TrimSpace(tool.SQL)) || strings.ContainsRune(tool.SQL, 0) {
+		return errors.New("MySQL requires a saved connection and a SELECT or WITH query up to 64 KiB")
+	}
+	used := make(map[string]bool)
+	for _, name := range tool.Bind {
+		if _, ok := tool.Inputs[name]; !ok {
+			return fmt.Errorf("unknown SQL parameter %q", name)
+		}
+		used[name] = true
+	}
+	for name := range tool.Inputs {
+		if !used[name] {
+			return fmt.Errorf("SQL parameter %q is missing from the binding order", name)
+		}
+	}
+	if len(tool.Bind) > 128 {
+		return errors.New("MySQL supports at most 128 bound parameters")
+	}
+	return validateTimeout(tool.Timeout)
+}
+
+func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLConnection, arguments map[string]json.RawMessage) Result {
+	if !readStatement.MatchString(strings.TrimSpace(tool.SQL)) {
+		return failure(errors.New("expected a SELECT or WITH query"))
+	}
+	values, err := validateArguments(arguments, tool.Inputs)
+	if err != nil {
+		return failure(err)
+	}
+	bound := make([]any, 0, len(tool.Bind))
+	for _, name := range tool.Bind {
+		value := values[name]
+		switch tool.Inputs[name].Type {
+		case "integer":
+			number, _ := strconv.ParseInt(value, 10, 64)
+			bound = append(bound, number)
+		case "number":
+			number, _ := strconv.ParseFloat(value, 64)
+			bound = append(bound, number)
+		case "boolean":
+			bound = append(bound, value == "true")
+		default:
+			bound = append(bound, value)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, duration(tool.Timeout, 20))
+	defer cancel()
+	db, err := connection.open(catalog, "")
+	if err != nil {
+		return failure(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return failure(err)
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, tool.SQL)
+	if err != nil {
+		return failure(err)
+	}
+	defer stmt.Close()
+	rows, err := stmt.QueryContext(ctx, bound...)
+	if err != nil {
+		return failure(err)
+	}
+	defer rows.Close()
+
+	result, err := mysqlRows(rows)
+	if err != nil {
+		return failure(err)
+	}
+	return Result{Stdout: string(result), ExitCode: 0}
+}
+
+func mysqlRows(rows *sql.Rows) ([]byte, error) {
+	columns, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	for _, col := range columns {
+		if seen[col.Name()] {
+			return nil, fmt.Errorf("duplicate column %q; use distinct aliases", col.Name())
+		}
+		seen[col.Name()] = true
+	}
+	values := make([]any, len(columns))
+	pointers := make([]any, len(columns))
+	for i := range values {
+		pointers[i] = &values[i]
+	}
+	records := make([]json.RawMessage, 0)
+	size := 0
+	for rows.Next() {
+		if len(records) == maxQueryRows {
+			return nil, fmt.Errorf("query returned more than %d rows; use LIMIT or an aggregate", maxQueryRows)
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			return nil, err
+		}
+		record := make(map[string]any, len(columns))
+		for i, value := range values {
+			if raw, ok := value.([]byte); ok {
+				if columns[i].DatabaseTypeName() == "DECIMAL" && json.Valid(raw) {
+					value = json.Number(string(raw))
+				} else if utf8.Valid(raw) {
+					value = string(raw)
+				}
+			}
+			record[columns[i].Name()] = value
+		}
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return nil, err
+		}
+		size += len(encoded) + 1
+		if len(records) == 0 {
+			size += len(encoded)
+		}
+		if size > maxOutput {
+			return nil, errors.New("query result exceeds 64 KiB; select fewer rows or columns")
+		}
+		records = append(records, encoded)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var first json.RawMessage
+	if len(records) > 0 {
+		first = records[0]
+	}
+	data, err := json.Marshal(map[string]any{"rows": records, "row_count": len(records), "first": first})
+	if len(data) > maxOutput {
+		return nil, errors.New("query result exceeds 64 KiB; select fewer rows or columns")
+	}
+	return data, err
+}

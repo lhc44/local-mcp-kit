@@ -29,6 +29,7 @@ type Result struct {
 	Error           string   `json:"error,omitempty"`
 	Steps           []string `json:"completedSteps,omitempty"`
 	Failed          string   `json:"failedStep,omitempty"`
+	Skipped         []string `json:"skippedSteps,omitempty"`
 	stdoutTruncated bool
 	stderrTruncated bool
 }
@@ -243,7 +244,7 @@ func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawM
 	return result
 }
 
-func (flow Flow) run(ctx context.Context, base string, tools map[string]Tool, args map[string]json.RawMessage) Result {
+func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.RawMessage) Result {
 	if _, err := validateArguments(args, flow.Inputs); err != nil {
 		return failure(err)
 	}
@@ -251,32 +252,44 @@ func (flow Flow) run(ctx context.Context, base string, tools map[string]Tool, ar
 	defer cancel()
 	outputs := make(map[string]Result)
 	completed := make([]string, 0, len(flow.Steps))
+	passed := make(map[string]bool)
+	var skipped []string
 	var result Result
 	for _, step := range flow.Steps {
-		bound := make(map[string]json.RawMessage)
-		for name, raw := range step.With {
-			value, err := bindArgument(raw, args, outputs)
-			if err != nil {
-				result = failure(fmt.Errorf("bind %s: %w", name, err))
-				result.Failed, result.Steps = step.ID, completed
-				return result
-			}
-			bound[name] = value
+		if step.When != nil && passed[step.When.Step] != step.When.Pass {
+			skipped = append(skipped, step.ID)
+			continue
 		}
-		result = tools[step.Tool].run(ctx, base, bound)
+		if step.Condition != nil {
+			result, passed[step.ID] = step.Condition.run(args, outputs)
+		} else {
+			result = runFlowTool(ctx, catalog, step, args, outputs)
+		}
 		if result.Error != "" {
-			result.Failed, result.Steps = step.ID, completed
+			result.Failed, result.Steps, result.Skipped = step.ID, completed, skipped
 			return result
 		}
 		outputs[step.ID] = result
 		completed = append(completed, step.ID)
 	}
-	result.Steps = completed
+	result.Steps, result.Skipped = completed, skipped
 	return result
 }
 
+func runFlowTool(ctx context.Context, catalog Catalog, step Step, args map[string]json.RawMessage, outputs map[string]Result) Result {
+	bound := make(map[string]json.RawMessage)
+	for name, raw := range step.With {
+		value, err := bindArgument(raw, args, outputs)
+		if err != nil {
+			return failure(fmt.Errorf("bind %s: %w", name, err))
+		}
+		bound[name] = value
+	}
+	return catalog.runTool(ctx, catalog.tools[step.Tool], bound)
+}
+
 func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, outputs map[string]Result) (json.RawMessage, error) {
-	if raw[0] != '{' {
+	if len(raw) == 0 || raw[0] != '{' {
 		return raw, nil
 	}
 	var ref Reference
@@ -286,7 +299,10 @@ func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, output
 	if ref.Input != "" {
 		return inputs[ref.Input], nil
 	}
-	result := outputs[ref.Step]
+	result, ok := outputs[ref.Step]
+	if !ok {
+		return nil, fmt.Errorf("step %s did not run", ref.Step)
+	}
 	if ref.Output == "stderr" {
 		if result.stderrTruncated {
 			return nil, fmt.Errorf("step %s stderr exceeded %d bytes", ref.Step, maxOutput)
@@ -302,6 +318,9 @@ func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, output
 	data := json.RawMessage(strings.TrimPrefix(strings.TrimSpace(result.Stdout), "\uFEFF"))
 	if !json.Valid(data) {
 		return nil, fmt.Errorf("step %s did not emit a single JSON value", ref.Step)
+	}
+	if ref.Pointer != nil {
+		return jsonAtPointer(data, *ref.Pointer)
 	}
 	if ref.Field == nil {
 		return data, nil
@@ -320,18 +339,23 @@ func bindArgument(raw json.RawMessage, inputs map[string]json.RawMessage, output
 type Catalog struct {
 	config    Config
 	base      string
+	path      string
 	statsPath string
 	tools     map[string]Tool
 	flows     map[string]Flow
+	mysql     map[string]MySQLConnection
 }
 
 func newCatalog(config Config, path string) Catalog {
-	catalog := Catalog{config: config, base: filepath.Dir(path), statsPath: path + ".stats.json", tools: make(map[string]Tool), flows: make(map[string]Flow)}
+	catalog := Catalog{config: config, base: filepath.Dir(path), path: path, statsPath: path + ".stats.json", tools: make(map[string]Tool), flows: make(map[string]Flow), mysql: make(map[string]MySQLConnection)}
 	for _, tool := range config.Tools {
 		catalog.tools[tool.Name] = tool
 	}
 	for _, flow := range config.Flows {
 		catalog.flows[flow.Name] = flow
+	}
+	for _, conn := range config.MySQL {
+		catalog.mysql[conn.Name] = conn
 	}
 	return catalog
 }
@@ -340,9 +364,9 @@ func (c Catalog) call(ctx context.Context, name string, args map[string]json.Raw
 	started := time.Now()
 	var result Result
 	if tool, ok := c.tools[name]; ok {
-		result = tool.run(ctx, c.base, args)
+		result = c.runTool(ctx, tool, args)
 	} else if flow, ok := c.flows[name]; ok {
-		result = flow.run(ctx, c.base, c.tools, args)
+		result = flow.run(ctx, c, args)
 	} else {
 		return failure(fmt.Errorf("unknown tool %q", name))
 	}
@@ -352,6 +376,13 @@ func (c Catalog) call(ctx context.Context, name string, args map[string]json.Raw
 		fmt.Fprintf(os.Stderr, "Local MCP Kit: cannot record call statistics: %v\n", err)
 	}
 	return result
+}
+
+func (c Catalog) runTool(ctx context.Context, tool Tool, args map[string]json.RawMessage) Result {
+	if tool.Kind == "mysql" {
+		return tool.runMySQL(ctx, c.path, c.mysql[tool.Connection], args)
+	}
+	return tool.run(ctx, c.base, args)
 }
 
 func (c Catalog) contains(name string) bool {

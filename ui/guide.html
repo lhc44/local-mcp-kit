@@ -13,7 +13,7 @@
     </header>
     <nav class="guide-nav" aria-label="手册目录">
       <a href="#first">快速开始</a><a href="#command">命令和路径</a><a href="#runtimes">Python 与 JAR</a>
-      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#trouble">常见问题</a>
+      <a href="#inputs">固定参数和入参</a><a href="#flow">编排与接入</a><a href="#mysql">MySQL 与判断</a><a href="#workspace">便携工作区</a><a href="#trouble">常见问题</a>
     </nav>
     <section class="panel panel-pad form-stack" id="first">
       <h2>先注册一个固定命令</h2>
@@ -65,6 +65,22 @@ json
         <li>打开「客户端接入」，复制对应的 stdio 配置。两端应使用同一个配置文件。客户端若仍显示旧的清单，刷新 MCP 或重连。</li>
       </ol>
       <p>在工作台按 <kbd>/</kbd> 可手动选中工具或工作流执行。兼容的 CodeBuddy CLI 可从斜杠菜单选择已注册的提示模板。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="mysql">
+      <h2>连接 MySQL，按查询结果判断</h2>
+      <ol>
+        <li>在「开发连接」保存 MySQL 连接，测试连通性。</li>
+        <li>点「写查询」，填写 SELECT，使用 <code>?</code> 绑定调用参数。</li>
+        <li>在画布加入查询和「判断 / 断言」。如果 SQL 选择了 <code>total_cents</code>，取首行金额可用 JSON Pointer <code>/first/total_cents</code>。</li>
+        <li>后续步骤可选择「判断为真」或「判断为假」时执行。若把判断设为断言，结果为假时流程报错并结束。</li>
+      </ol>
+      <pre>SELECT total_cents FROM orders WHERE id = ?</pre>
+      <p>上例需要一个整数入参 <code>order_id</code>，在 SQL 参数顺序中填 <code>order_id</code>。查询使用只读事务。</p>
+    </section>
+    <section class="panel panel-pad form-stack" id="workspace">
+      <h2>迁移工作区</h2>
+      <p>在「工作区」把当前配置复制到 EXE 同目录。把脚本和 JAR 放进这个文件夹，注册时使用工作区内的路径。复制整个目录后，目标机器上的 EXE 会读取同目录的 <code>local-mcp-workspace.json</code>。</p>
+      <p>新机器需能找到各工具的运行时。数据库访问和密码需重新配置，MCP 客户端也需要复制新的接入路径。</p>
     </section>
     <section class="panel panel-pad form-stack" id="trouble">
       <h2>常见问题</h2>

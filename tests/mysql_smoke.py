@@ -1,0 +1,72 @@
+"""Smoke test against the disposable MySQL database from the CI job."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = str(Path(sys.argv[1]).resolve())
+port = int(sys.argv[2])
+config = {
+    "version": 1,
+    "mysql": [{
+        "name": "orders_test", "host": "127.0.0.1", "port": port,
+        "database": "orders_test", "user": "fixture_reader",
+        "passwordEnv": "MCP_KIT_MYSQL_TEST_PASSWORD", "localNoTls": True,
+    }],
+    "tools": [{
+        "name": "read_order", "kind": "mysql", "description": "Read a test order",
+        "connection": "orders_test", "inputs": {"order_id": {"type": "integer"}},
+        "sql": "SELECT total_cents, CAST(total_cents / 100 AS DECIMAL(8,2)) AS amount FROM orders WHERE id = ?",
+        "bind": ["order_id"],
+    }, *[{
+        "name": name, "kind": "cli", "description": "Build a result for " + name,
+        "target": exe, "args": ["demo", "normalize"], "stdin": name,
+    } for name in ("over_threshold", "within_threshold")]],
+    "flows": [{
+        "name": "check_order", "description": "Compare the database amount to a threshold",
+        "inputs": {"order_id": {"type": "integer"}},
+        "steps": [
+            {"id": "read", "tool": "read_order", "with": {"order_id": {"input": "order_id"}}},
+            {"id": "compare", "condition": {"type": "number", "op": "gt", "left": {
+                "step": "read", "output": "json", "pointer": "/first/amount",
+            }, "right": 10.00}},
+            {"id": "large", "tool": "over_threshold", "when": {"step": "compare", "pass": True}},
+            {"id": "small", "tool": "within_threshold", "when": {"step": "compare", "pass": False}},
+        ],
+    }],
+}
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    def run(name, order_id, success=True, env=None):
+        result = subprocess.run(
+            [exe, "--config", str(path), "run", name, "--input", "-"],
+            input=json.dumps({"order_id": order_id}), capture_output=True, text=True, encoding="utf-8", timeout=20, env=env,
+        )
+        assert (result.returncode == 0) == success, (result.stdout, result.stderr)
+        return json.loads(result.stdout)
+
+    found = json.loads(run("read_order", 1)["stdout"])
+    assert found == {"rows": [{"amount": 12.99, "total_cents": 1299}], "row_count": 1, "first": {"amount": 12.99, "total_cents": 1299}}, found
+    assert json.loads(run("read_order", 999)["stdout"]) == {"rows": [], "row_count": 0, "first": None}
+    high = run("check_order", 1)
+    low = run("check_order", 2)
+    assert json.loads(high["stdout"]) == {"normalized": "over_threshold"} and high["skippedSteps"] == ["small"], high
+    assert json.loads(low["stdout"]) == {"normalized": "within_threshold"} and low["skippedSteps"] == ["large"], low
+    assert "expected integer" in run("read_order", "abc", success=False)["error"]
+    env = dict(os.environ)
+    env.pop("MCP_KIT_MYSQL_TEST_PASSWORD", None)
+    assert "missing password environment variable" in run("read_order", 1, success=False, env=env)["error"]
+    config["tools"][0]["sql"] = "WITH ids AS (SELECT 1 AS id) UPDATE orders SET total_cents = 1 WHERE id = (SELECT id FROM ids)"
+    config["tools"][0].pop("inputs")
+    config["tools"][0].pop("bind")
+    config["flows"] = []
+    path.write_text(json.dumps(config), encoding="utf-8")
+    result = subprocess.run([exe, "--config", str(path), "run", "read_order"], capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0 and json.loads(result.stdout)["error"]
+
+print("Real MySQL: prepared query, decimal JSON, empty rows, both conditional branches, and read-only enforcement passed.")
