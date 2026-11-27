@@ -26,6 +26,7 @@ const (
 	startupTimer             = 1
 	desktopMessageWebReady   = 0x8002
 	desktopMessageWebPainted = 0x8003
+	desktopMessageWebFailed  = 0x8004
 )
 
 var (
@@ -109,7 +110,7 @@ type desktop struct {
 	host, status, browserButton             uintptr
 	inTray, ready, painted, failed          bool
 	controller                              *edge.ICoreWebView2Controller
-	url, origin                             string
+	url                                     string
 	stderr                                  io.Writer
 }
 
@@ -157,10 +158,10 @@ func attachCLIConsole() {
 	}
 }
 
-func openDesktop(ctx context.Context, url string, stderr io.Writer) error {
+func openDesktop(ctx context.Context, url string, stderr io.Writer, boot <-chan string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	d := desktop{url: url, origin: stringsBeforeFragment(url), stderr: stderr}
+	d := desktop{url: url, stderr: stderr}
 	if err := d.create(); err != nil {
 		return err
 	}
@@ -170,6 +171,10 @@ func openDesktop(ctx context.Context, url string, stderr io.Writer) error {
 		}
 	}()
 	d.open()
+	bootCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	window := d.window
+	go forwardDesktopBoot(bootCtx, window, boot)
 	if err := windows.CoInitializeEx(0, 2); err != nil && !errors.Is(err, syscall.Errno(windows.S_FALSE)) {
 		d.failStartup("内置工作台无法初始化。请用浏览器打开。", err)
 		return d.run(ctx)
@@ -180,6 +185,24 @@ func openDesktop(ctx context.Context, url string, stderr io.Writer) error {
 		d.failStartup("无法启动 WebView2。请用浏览器打开。", err)
 	}
 	return d.run(ctx)
+}
+
+func forwardDesktopBoot(ctx context.Context, window uintptr, boot <-chan string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case stage := <-boot:
+			switch stage {
+			case "ready":
+				postMessage.Call(window, desktopMessageWebReady, 0, 0)
+			case "painted":
+				postMessage.Call(window, desktopMessageWebPainted, 0, 0)
+			case "error":
+				postMessage.Call(window, desktopMessageWebFailed, 0, 0)
+			}
+		}
+	}
 }
 
 func (d *desktop) create() error {
@@ -246,7 +269,12 @@ func (d *desktop) resize() {
 	if ok, _, _ := getClientRect.Call(d.window, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
 		return
 	}
-	moveWindow.Call(d.host, 0, 0, uintptr(bounds.Right), uintptr(bounds.Bottom), 1)
+	var top int32
+	if !d.ready {
+		top = 152 // Leave room for the native startup controls while WebView2 loads.
+	}
+	bounds.Bottom = max(1, bounds.Bottom-top)
+	moveWindow.Call(d.host, 0, uintptr(top), uintptr(bounds.Right), uintptr(bounds.Bottom), 1)
 	moveWindow.Call(d.status, 32, 32, uintptr(max(0, bounds.Right-64)), 56, 1)
 	moveWindow.Call(d.browserButton, 32, 100, 158, 36, 1)
 	if d.controller != nil {
@@ -261,16 +289,14 @@ func (d *desktop) failStartup(message string, err error) {
 		return
 	}
 	d.failed, d.ready, d.painted = true, false, false
+	fmt.Fprintln(d.stderr, "Desktop:", message, err)
 	killTimer.Call(d.window, startupTimer)
-	setProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewFailed"))), 1)
 	removeProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewReady"))))
 	showWindow.Call(d.host, 0)
 	setWindowText.Call(d.status, uintptr(unsafe.Pointer(desktopString(message))))
 	showWindow.Call(d.status, 5)
 	showWindow.Call(d.browserButton, 5)
-	if err != nil {
-		fmt.Fprintln(d.stderr, "Desktop:", err)
-	}
+	setProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewFailed"))), 1)
 }
 
 func (d *desktop) openBrowser() {
@@ -398,12 +424,13 @@ func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr)
 		}
 	case desktopMessageWebReady:
 		if !d.failed && d.controller != nil {
+			d.ready = true
 			d.resize()
 			if !d.failed {
-				d.ready = true
 				showWindow.Call(d.status, 0)
 				showWindow.Call(d.browserButton, 0)
 				showWindow.Call(d.host, 5)
+				fmt.Fprintln(d.stderr, "Desktop: workbench loaded")
 			}
 		}
 		return 0
@@ -413,6 +440,9 @@ func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr)
 			killTimer.Call(d.window, startupTimer)
 			setProperty.Call(d.window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.WebViewReady"))), 1)
 		}
+		return 0
+	case desktopMessageWebFailed:
+		d.failStartup("无法读取工作台配置。请用浏览器查看错误详情。", nil)
 		return 0
 	case trayMessage:
 		switch lparam {

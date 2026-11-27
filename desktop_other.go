@@ -11,4 +11,4 @@ func attachCLIConsole() {}
 
 func showDesktopError(error) {}
 
-func openDesktop(context.Context, string, io.Writer) error { return nil }
+func openDesktop(context.Context, string, io.Writer, <-chan string) error { return nil }

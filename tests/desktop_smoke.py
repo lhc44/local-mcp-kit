@@ -58,8 +58,8 @@ with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
             assert not user32.GetPropW(window, "LocalMCPKit.WebViewFailed"), "WebView2 entered browser fallback"
             return user32.GetPropW(window, "LocalMCPKit.WebViewReady")
 
-        assert user32.GetPropW(window, "LocalMCPKit.IconLoaded"), "native window could not load the EXE icon"
-        eventually(painted, "WebView2 did not render the stylesheet and catalog")
+        eventually(lambda: user32.GetPropW(window, "LocalMCPKit.IconLoaded"), "native window could not load the EXE icon", 5)
+        eventually(painted, "WebView2 did not render the stylesheet and catalog", 55)
         assert not user32.IsWindowVisible(user32.GetDlgItem(window, 102)), "loading screen still visible"
         assert user32.IsWindowVisible(window), "native workbench is hidden"
         url = process.stdout.readline().decode().strip().split("#", 1)[0]
@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
     try:
         window = eventually(workbench, "fallback window was not created")
         eventually(lambda: user32.GetPropW(window, "LocalMCPKit.WebViewFailed"),
-                   "invalid catalog did not show the native fallback")
+                   "invalid catalog did not show the native fallback", 55)
         assert user32.IsWindowVisible(window)
         assert user32.IsWindowVisible(user32.GetDlgItem(window, 102)), "browser fallback button is hidden"
         assert not user32.GetPropW(window, "LocalMCPKit.WebViewReady")

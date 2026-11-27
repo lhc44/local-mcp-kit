@@ -7,7 +7,9 @@ const titles = { tools: "工具库", connections: "开发连接", flows: "可视
 const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: "MySQL", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
-const fragment = new URLSearchParams(location.hash.slice(1)).get("key");
+const launch = new URLSearchParams(location.hash.slice(1));
+const fragment = launch.get("key");
+const nativeWorkbench = launch.get("desktop") === "1";
 // Keep the initial link usable even if WebView2 policy disables browser storage.
 let sessionKey = fragment || "";
 try {
@@ -1043,23 +1045,25 @@ function renderAdvanced() {
       node("p", "subtle", state.path), raw, errors, upload));
 }
 
-function notifyDesktop(message) {
-  window.chrome?.webview?.postMessage(message);
+async function notifyDesktop(stage) {
+  if (!nativeWorkbench) return;
+  await fetch("/api/desktop-boot", {
+    method: "POST",
+    headers: { "X-Local-MCP-Key": sessionKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ stage }),
+  });
 }
 
-api("catalog").then(snapshot => {
+api("catalog").then(async snapshot => {
   updateSnapshot(snapshot);
   render();
-  // The native host waits for catalog data and the stylesheet before revealing WebView2.
-  if (!getComputedStyle(document.documentElement).getPropertyValue("--page").trim()) return;
-  notifyDesktop("workbench-ready");
-  if (window.chrome?.webview) {
-    requestAnimationFrame(() => requestAnimationFrame(() => notifyDesktop("workbench-painted")));
-  }
+  if (!nativeWorkbench || !getComputedStyle(document.documentElement).getPropertyValue("--page").trim()) return;
+  await notifyDesktop("ready");
+  requestAnimationFrame(() => requestAnimationFrame(() => { void notifyDesktop("painted"); }));
 }).catch(error => {
   content.replaceChildren(heading("无法连接本地工作台", "请检查清单，或在浏览器中重新打开工作台。"),
     node("p", "error", error.message));
-  notifyDesktop("workbench-error");
+  void notifyDesktop("error");
 });
 
 const contextTypes = {

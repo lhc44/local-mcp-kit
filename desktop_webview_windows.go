@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -17,10 +16,6 @@ import (
 
 type controllerCompleted interface {
 	controllerCompleted(uintptr, *edge.ICoreWebView2Controller) uintptr
-}
-
-type webMessageReceived interface {
-	webMessageReceived(*edge.ICoreWebView2WebMessageReceivedEventArgs) uintptr
 }
 
 type webProcessFailed interface {
@@ -34,7 +29,6 @@ const (
 	controllerPutBounds         = 6
 	controllerClose             = 24
 	coreAddProcessFailed        = 25
-	coreAddWebMessageReceived   = 34
 )
 
 func comSlot(object unsafe.Pointer, slot uintptr) edge.ComProc {
@@ -47,10 +41,6 @@ func init() {
 		func(this, code uintptr, controller *edge.ICoreWebView2Controller) uintptr {
 			return combridge.Resolve[controllerCompleted](this).controllerCompleted(code, controller)
 		})
-	combridge.RegisterVTable[combridge.IUnknown, webMessageReceived]("{57213f19-00e6-49fa-8e07-898ea01ecbd2}",
-		func(this uintptr, _ *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) uintptr {
-			return combridge.Resolve[webMessageReceived](this).webMessageReceived(args)
-		})
 	combridge.RegisterVTable[combridge.IUnknown, webProcessFailed]("{79e0aea4-990b-42d9-aa1d-0fcc2e5bc7f1}",
 		func(this uintptr, _ *edge.ICoreWebView2, args *edge.ICoreWebView2ProcessFailedEventArgs) uintptr {
 			combridge.Resolve[webProcessFailed](this).webProcessFailed(args)
@@ -58,17 +48,12 @@ func init() {
 		})
 }
 
-func stringsBeforeFragment(url string) string {
-	origin, _, _ := strings.Cut(url, "#")
-	return origin
-}
-
 func (d *desktop) startWebView() error {
 	data, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
-	setTimer.Call(d.window, startupTimer, 20000, 0)
+	setTimer.Call(d.window, startupTimer, 45000, 0)
 	// This view only serves the loopback workbench. Software rendering also
 	// avoids a blank surface on machines with an incompatible GPU driver.
 	return webviewloader.CreateCoreWebView2EnvironmentWithOptions(d,
@@ -85,6 +70,7 @@ func (d *desktop) EnvironmentCompleted(code webviewloader.HRESULT, env *webviewl
 		d.failStartup("无法启动 WebView2。请用浏览器打开。", fmt.Errorf("create WebView2 environment: 0x%08x", uint32(code)))
 		return 0
 	}
+	fmt.Fprintln(d.stderr, "Desktop: WebView2 environment ready")
 	callback := combridge.New[controllerCompleted](d)
 	defer callback.Close()
 	coreEnv := unsafe.Pointer(env)
@@ -106,6 +92,7 @@ func (d *desktop) controllerCompleted(code uintptr, controller *edge.ICoreWebVie
 		d.failStartup("无法创建内置工作台。请用浏览器打开。", fmt.Errorf("create WebView2 controller: 0x%08x", uint32(code)))
 		return 0
 	}
+	fmt.Fprintln(d.stderr, "Desktop: WebView2 controller ready")
 	controller.AddRef()
 	d.controller = controller
 	if err := d.configureWebView(); err != nil {
@@ -125,26 +112,16 @@ func (d *desktop) configureWebView() error {
 		return err
 	}
 	defer settings.Release()
-	if err := errors.Join(settings.PutIsWebMessageEnabled(true), settings.PutIsStatusBarEnabled(false),
+	if err := errors.Join(settings.PutIsWebMessageEnabled(false), settings.PutIsStatusBarEnabled(false),
 		settings.PutAreDevToolsEnabled(false), settings.PutAreHostObjectsAllowed(false)); err != nil {
 		return err
 	}
-	received := combridge.New[webMessageReceived](d)
-	defer received.Close()
 	failed := combridge.New[webProcessFailed](d)
 	defer failed.Close()
-	for _, event := range []struct {
-		slot uintptr
-		ref  uintptr
-	}{
-		{coreAddWebMessageReceived, received.Ref()},
-		{coreAddProcessFailed, failed.Ref()},
-	} {
-		var token int64
-		obj := unsafe.Pointer(core)
-		if hr, _, _ := comSlot(obj, event.slot).Call(uintptr(obj), event.ref, uintptr(unsafe.Pointer(&token))); int32(hr) < 0 {
-			return syscall.Errno(hr)
-		}
+	var token int64
+	obj := unsafe.Pointer(core)
+	if hr, _, _ := comSlot(obj, coreAddProcessFailed).Call(uintptr(obj), failed.Ref(), uintptr(unsafe.Pointer(&token))); int32(hr) < 0 {
+		return syscall.Errno(hr)
 	}
 	d.resize()
 	if d.failed {
@@ -153,27 +130,11 @@ func (d *desktop) configureWebView() error {
 	if err := d.controller.PutIsVisible(true); err != nil {
 		return err
 	}
-	return core.Navigate(d.url)
-}
-
-func (d *desktop) webMessageReceived(args *edge.ICoreWebView2WebMessageReceivedEventArgs) uintptr {
-	source, err := args.GetSource()
-	if d.failed || err != nil || stringsBeforeFragment(source) != d.origin {
-		return 0
-	}
-	message, err := args.TryGetWebMessageAsString()
-	if err != nil {
-		return 0
-	}
-	switch message {
-	case "workbench-ready":
-		postMessage.Call(d.window, desktopMessageWebReady, 0, 0)
-	case "workbench-painted":
-		postMessage.Call(d.window, desktopMessageWebPainted, 0, 0)
-	case "workbench-error":
-		d.failStartup("无法读取工作台配置。请用浏览器查看错误详情。", nil)
-	}
-	return 0
+	// Start with a visible WebView below the native startup panel. A hidden
+	// host can suspend WebView2 painting on some Windows configurations.
+	showWindow.Call(d.host, 5)
+	fmt.Fprintln(d.stderr, "Desktop: navigating to workbench")
+	return core.Navigate(d.url + "&desktop=1")
 }
 
 func (d *desktop) webProcessFailed(args *edge.ICoreWebView2ProcessFailedEventArgs) {

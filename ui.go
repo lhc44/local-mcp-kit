@@ -30,12 +30,13 @@ var uiAssets embed.FS
 var errStaleCatalog = errors.New("配置已被其他页面或命令修改。请备份当前编辑内容，刷新后再保存。")
 
 type dashboard struct {
-	path   string
-	token  string
-	origin string
-	host   string
-	exe    string
-	runs   chan struct{}
+	path        string
+	token       string
+	origin      string
+	host        string
+	exe         string
+	runs        chan struct{}
+	desktopBoot chan string
 }
 
 type dashboardConfig struct {
@@ -75,6 +76,10 @@ func launchDashboard(ctx context.Context, path string, args []string, out, stder
 		path: path, token: hex.EncodeToString(id), host: listener.Addr().String(),
 		origin: "http://" + listener.Addr().String(), exe: exe, runs: make(chan struct{}, 2),
 	}
+	native := runtime.GOOS == "windows" && !*browser && !*noOpen
+	if native {
+		d.desktopBoot = make(chan string, 4)
+	}
 	server := &http.Server{
 		Handler: d.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -96,8 +101,8 @@ func launchDashboard(ctx context.Context, path string, args []string, out, stder
 	url := d.origin + "/#key=" + d.token
 	fmt.Fprintln(out, url)
 	if !*noOpen {
-		if runtime.GOOS == "windows" && !*browser {
-			if err := openDesktop(uiCtx, url, stderr); err != nil {
+		if native {
+			if err := openDesktop(uiCtx, url, stderr, d.desktopBoot); err != nil {
 				return err
 			}
 			cancel()
@@ -140,6 +145,9 @@ func (d *dashboard) handler() http.Handler {
 	mux.Handle("GET /app.js", http.FileServerFS(static))
 	mux.Handle("GET /guide.html", http.FileServerFS(static))
 	mux.Handle("GET /icon.ico", http.FileServerFS(static))
+	if d.desktopBoot != nil {
+		mux.HandleFunc("POST /api/desktop-boot", d.signalDesktopBoot)
+	}
 	mux.HandleFunc("GET /api/catalog", d.getCatalog)
 	mux.HandleFunc("PUT /api/catalog", d.putCatalog)
 	mux.HandleFunc("GET /api/clients", d.clients)
@@ -167,6 +175,29 @@ func (d *dashboard) handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (d *dashboard) signalDesktopBoot(w http.ResponseWriter, r *http.Request) {
+	var boot struct {
+		Stage string `json:"stage"`
+	}
+	if err := dashboardDecode(w, r, &boot); err != nil {
+		dashboardError(w, http.StatusBadRequest, err)
+		return
+	}
+	switch boot.Stage {
+	case "ready", "painted", "error":
+		select {
+		case d.desktopBoot <- boot.Stage:
+		default:
+			dashboardError(w, http.StatusTooManyRequests, errors.New("工作台启动消息过多。"))
+			return
+		}
+	default:
+		dashboardError(w, http.StatusBadRequest, errors.New("无法识别的工作台启动状态。"))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func catalogRevision(config Config) string {
