@@ -1,0 +1,305 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+)
+
+//go:embed ui/index.html ui/app.css ui/app.js
+var uiAssets embed.FS
+
+var errStaleCatalog = errors.New("配置已被其他页面或命令修改。请备份当前编辑内容，刷新后再保存。")
+
+type dashboard struct {
+	path   string
+	token  string
+	origin string
+	host   string
+	exe    string
+	runs   chan struct{}
+}
+
+type dashboardConfig struct {
+	Config   Config `json:"config"`
+	Revision string `json:"revision"`
+	Path     string `json:"path"`
+	Version  string `json:"version"`
+}
+
+func launchDashboard(ctx context.Context, path string, args []string, out, stderr io.Writer) error {
+	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	noOpen := flags.Bool("no-open", false, "print the dashboard URL without opening the browser")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: ui [--no-open]")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	id := make([]byte, 24)
+	if _, err := rand.Read(id); err != nil {
+		return err
+	}
+	d := &dashboard{
+		path: path, token: hex.EncodeToString(id), host: listener.Addr().String(),
+		origin: "http://" + listener.Addr().String(), exe: exe, runs: make(chan struct{}, 2),
+	}
+	server := &http.Server{
+		Handler: d.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	defer stop()
+	url := d.origin + "/#key=" + d.token
+	fmt.Fprintln(out, url)
+	if !*noOpen {
+		if err := openDashboardBrowser(url, stderr); err != nil {
+			fmt.Fprintln(stderr, "Open the dashboard URL above:", err)
+		}
+	}
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func openDashboardBrowser(url string, stderr io.Writer) error {
+	var command *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		command = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		command = exec.Command("open", url)
+	default:
+		command = exec.Command("xdg-open", url)
+	}
+	command.Stderr = stderr
+	if err := command.Start(); err != nil {
+		return err
+	}
+	go func() { _ = command.Wait() }()
+	return nil
+}
+
+func (d *dashboard) handler() http.Handler {
+	static, err := fs.Sub(uiAssets, "ui")
+	if err != nil {
+		panic(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /{$}", http.FileServerFS(static))
+	mux.Handle("GET /app.css", http.FileServerFS(static))
+	mux.Handle("GET /app.js", http.FileServerFS(static))
+	mux.HandleFunc("GET /api/catalog", d.getCatalog)
+	mux.HandleFunc("PUT /api/catalog", d.putCatalog)
+	mux.HandleFunc("GET /api/clients", d.clients)
+	mux.HandleFunc("GET /api/sample", d.sample)
+	mux.HandleFunc("POST /api/run", d.run)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		if r.Host != d.host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != d.origin) {
+			dashboardError(w, http.StatusForbidden, errors.New("此页面仅供本机访问。"))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") &&
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Local-MCP-Key")), []byte(d.token)) != 1 {
+			dashboardError(w, http.StatusUnauthorized, errors.New("打开程序控制台显示的完整链接以连接本地服务。"))
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func catalogRevision(config Config) string {
+	data, _ := json.Marshal(config)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (d *dashboard) snapshot(cfg Config) dashboardConfig {
+	return dashboardConfig{Config: cfg, Revision: catalogRevision(cfg), Path: d.path, Version: version}
+}
+
+func dashboardJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = writeJSON(w, v, false)
+}
+
+func dashboardError(w http.ResponseWriter, status int, err error) {
+	dashboardJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func dashboardDecode(w http.ResponseWriter, r *http.Request, dest any) error {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxFile+(64<<10)))
+	if err != nil {
+		return err
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		return errors.New("请求需要一个 JSON 对象。")
+	}
+	return strictJSON(data, dest)
+}
+
+func (d *dashboard) getCatalog(w http.ResponseWriter, r *http.Request) {
+	cfg, err := loadConfig(d.path, true)
+	if err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	dashboardJSON(w, http.StatusOK, d.snapshot(cfg))
+}
+
+func (d *dashboard) putCatalog(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Config   Config `json:"config"`
+		Revision string `json:"revision"`
+	}
+	if err := dashboardDecode(w, r, &input); err != nil {
+		dashboardError(w, http.StatusBadRequest, err)
+		return
+	}
+	err := modify(d.path, true, func(current *Config) error {
+		if catalogRevision(*current) != input.Revision {
+			return errStaleCatalog
+		}
+		*current = input.Config
+		return nil
+	})
+	switch {
+	case errors.Is(err, errStaleCatalog):
+		dashboardError(w, http.StatusConflict, err)
+	case err != nil:
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+	default:
+		dashboardJSON(w, http.StatusOK, d.snapshot(input.Config))
+	}
+}
+
+func (d *dashboard) clients(w http.ResponseWriter, r *http.Request) {
+	output := map[string]string{}
+	for _, client := range []string{"codex", "codebuddy"} {
+		var buf bytes.Buffer
+		if err := clientConfig(d.path, client, &buf); err != nil {
+			dashboardError(w, http.StatusInternalServerError, err)
+			return
+		}
+		output[client] = buf.String()
+	}
+	dashboardJSON(w, http.StatusOK, output)
+}
+
+func (d *dashboard) sample(w http.ResponseWriter, r *http.Request) {
+	dashboardJSON(w, http.StatusOK, dashboardSample(d.exe))
+}
+
+func (d *dashboard) run(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Config    Config                     `json:"config"`
+		Name      string                     `json:"name"`
+		Arguments map[string]json.RawMessage `json:"arguments"`
+	}
+	if err := dashboardDecode(w, r, &input); err != nil {
+		dashboardError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := input.Config.validate(); err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	catalog := newCatalog(input.Config, d.path)
+	if !catalog.contains(input.Name) {
+		dashboardError(w, http.StatusNotFound, fmt.Errorf("找不到工具 %q。", input.Name))
+		return
+	}
+	select {
+	case d.runs <- struct{}{}:
+		defer func() { <-d.runs }()
+	default:
+		dashboardError(w, http.StatusTooManyRequests, errors.New("已有两个试运行任务，请等待其中一个完成。"))
+		return
+	}
+	// A new catalog can be tested before it is saved. Its default cwd is the catalog directory.
+	if err := os.MkdirAll(catalog.base, 0700); err != nil {
+		dashboardError(w, http.StatusInternalServerError, err)
+		return
+	}
+	started := time.Now()
+	result := catalog.call(r.Context(), input.Name, input.Arguments)
+	dashboardJSON(w, http.StatusOK, struct {
+		Result    Result `json:"result"`
+		ElapsedMS int64  `json:"elapsedMs"`
+	}{result, time.Since(started).Milliseconds()})
+}
+
+func dashboardSample(exe string) Config {
+	cfg := emptyConfig()
+	input := map[string]Parameter{"text": {Type: "string", Description: "要处理的文本"}}
+	cfg.Tools = []Tool{
+		{Name: "normalize_text", Description: "合并多余空白，输出整理后的文本。", Kind: "cli", Target: exe,
+			Args: []string{"demo", "normalize"}, Stdin: "{{input.text}}", Inputs: input},
+		{Name: "word_count", Description: "按空白分词，统计文本里的词数。", Kind: "cli", Target: exe,
+			Args: []string{"demo", "count"}, Stdin: "{{input.text}}", Inputs: input},
+	}
+	cfg.Flows = []Flow{{
+		Name: "text_pipeline", Description: "先整理文本中的空白，再统计词数。", Inputs: input,
+		Steps: []Step{
+			{ID: "normalize", Tool: "normalize_text", With: map[string]json.RawMessage{"text": json.RawMessage(`{"input":"text"}`)}},
+			{ID: "count", Tool: "word_count", With: map[string]json.RawMessage{"text": json.RawMessage(`{"step":"normalize","output":"json","field":"normalized"}`)}},
+		},
+	}}
+	return cfg
+}
+
+func runDashboardDemo(args []string, in io.Reader, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("expected a demo operation")
+	}
+	text, err := io.ReadAll(io.LimitReader(in, maxOutput+1))
+	if err != nil {
+		return err
+	}
+	if len(text) > maxOutput {
+		return errors.New("demo input is too large")
+	}
+	words := strings.Fields(string(text))
+	switch args[0] {
+	case "normalize":
+		return writeJSON(out, map[string]string{"normalized": strings.Join(words, " ")}, false)
+	case "count":
+		return writeJSON(out, map[string]int{"words": len(words)}, false)
+	default:
+		return errors.New("unknown demo operation")
+	}
+}

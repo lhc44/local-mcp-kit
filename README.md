@@ -4,6 +4,19 @@
 
 Local MCP Kit is a portable stdio MCP server for Windows. It wraps command-line programs and exposes sequential workflows as MCP tools.
 
+## 本地可视化工作台
+
+Windows 解压后双击 EXE 即可在默认浏览器打开。也可以在终端执行 `local-mcp-kit.exe ui`，或用 `--config 路径 ui` 打开指定清单。页面和服务集成在同一个 EXE，界面仅监听本机回环地址。关闭启动控制台会结束界面服务。
+
+| 页面 | 可以做什么 |
+| --- | --- |
+| 工具库 | 搜索、添加和编辑原生 CLI、Python、JAR。可临时试运行并查看输出、退出码和本次耗时。 |
+| 可视化编排 | 添加步骤、拖动或用箭头排序，为每一步的参数选择固定值、工作流输入和前序步骤输出。可在保存前试运行。 |
+| 客户端接入 | 生成 Codex TOML 和通用 stdio JSON 配置，可复制到 CodeBuddy 或其他兼容客户端。 |
+| 高级模式 | 导入、导出、格式化和校验完整配置文件。工具表单中的高级选项可编辑工作目录、解释器、stdin、编码、超时与精确参数数组。 |
+
+新手可以点 **载入示例**，试运行自带的文本整理和词数统计工作流。该示例直接复用本程序的内置命令。保存清单后重连 MCP 客户端，工具列表才会刷新。
+
 ## 1. 下载并试跑
 
 在 [Releases](https://github.com/lhc44/local-mcp-kit/releases) 下载与 Windows 架构对应的 EXE。常见 Intel 和 AMD 电脑选 **x64**。把 EXE 放在固定位置，再用 PowerShell 打开所在目录。

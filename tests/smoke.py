@@ -183,3 +183,48 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         assert not result["isError"] and json.loads(result["structuredContent"]["stdout"]) == {"words": 5}
 
 print("CLI, Python, JAR, workflow, UTF-8/GBK, timeout, cancellation and both MCP lifecycles passed.")
+
+# The dashboard uses the same catalog and runner as the CLI and MCP server.
+import urllib.error
+import urllib.parse
+import urllib.request
+
+with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
+    path = Path(tmp) / "config.json"
+    with subprocess.Popen(
+        [str(EXE), "--config", str(path), "ui", "--no-open"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+    ) as dashboard:
+        try:
+            url = urllib.parse.urlsplit(dashboard.stdout.readline().strip())
+            origin = f"{url.scheme}://{url.netloc}"
+            token = urllib.parse.parse_qs(url.fragment)["key"][0]
+
+            def dashboard_call(route, method="GET", data=None):
+                request = urllib.request.Request(
+                    origin + route,
+                    data=None if data is None else json.dumps(data).encode("utf-8"),
+                    headers={"X-Local-MCP-Key": token, "Content-Type": "application/json"},
+                    method=method,
+                )
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    return json.load(response)
+
+            before = dashboard_call("/api/catalog")
+            sample = dashboard_call("/api/sample")
+            tested = dashboard_call("/api/run", "POST", {
+                "config": sample, "name": "text_pipeline", "arguments": {"text": PHRASE},
+            })
+            assert tested["result"]["completedSteps"] == ["normalize", "count"], tested
+            assert json.loads(tested["result"]["stdout"]) == {"words": 5}, tested
+            saved = dashboard_call("/api/catalog", "PUT", {"config": sample, "revision": before["revision"]})
+            assert saved["revision"] != before["revision"]
+            assert dashboard_call("/api/clients")["codex"].startswith("[mcp_servers.local_mcp_kit]")
+            assert path.is_file()
+        finally:
+            dashboard.terminate()
+            dashboard.wait(timeout=10)
+
+print("Embedded dashboard, built-in workflow, configuration save, and client setup passed.")

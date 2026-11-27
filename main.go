@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -24,6 +25,7 @@ const help = `Local MCP Kit — combine local programs into one stdio MCP server
 
 Usage: local-mcp-kit [--config FILE] COMMAND
 
+  ui [--no-open]                       Open the local dashboard
   init                                 Create an empty catalog
   add NAME [OPTIONS] -- TARGET [ARGS]   Register an executable, .py or .jar
   flow add FILE [--replace]             Register a sequential workflow JSON
@@ -66,6 +68,9 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		fmt.Fprintln(out, version)
 		return nil
 	}
+	if len(args) == 0 && runtime.GOOS == "windows" {
+		args = []string{"ui"}
+	}
 	if len(args) == 0 || args[0] == "help" {
 		global.Usage()
 		return nil
@@ -80,6 +85,10 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		return err
 	}
 	switch command {
+	case "ui":
+		return launchDashboard(ctx, path, args, out, stderr)
+	case "demo":
+		return runDashboardDemo(args, in, out)
 	case "init":
 		if len(args) != 0 {
 			return errors.New("usage: init")
