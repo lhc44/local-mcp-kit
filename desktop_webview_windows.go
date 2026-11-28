@@ -179,3 +179,19 @@ func setWebViewBounds(controller *edge.ICoreWebView2Controller, bounds desktopRe
 	}
 	return nil
 }
+
+func (d *desktop) openSettings() {
+	d.open()
+	if d.ready && !d.failed && d.controller != nil {
+		core, err := d.controller.GetCoreWebView2()
+		if err == nil {
+			defer core.Release()
+			if core.ExecuteScript("window.openWorkbenchSettings()", nil) == nil {
+				return
+			}
+		}
+	}
+	if err := openDashboardBrowser(d.url+"&settings=1", d.stderr); err != nil {
+		showDesktopError(err)
+	}
+}

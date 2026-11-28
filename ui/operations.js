@@ -86,7 +86,7 @@ function dependenciesDialog() {
 function toolPresets() {
   const presets = [
     ["PowerShell 版本", { name: "powershell_version", description: "查看 PowerShell 版本", kind: "cli",
-      target: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"] }],
+      shell: "powershell", command: "$PSVersionTable.PSVersion.ToString()" }],
     ["Python 脚本", { name: "python_script", description: "运行本地 Python 脚本", kind: "python", target: "" }],
     ["可执行 JAR", { name: "java_jar", description: "运行本地 Java JAR", kind: "jar", target: "" }],
     ["MySQL 连通测试查询", { name: "mysql_select_one", description: "检查 MySQL 查询能否执行", sql: "SELECT 1 AS connected" }],
@@ -220,6 +220,7 @@ async function previewWorkflowPack(pack) {
         ...plan.tools.map(item => node("details", "binding pack-command",
           node("summary", "", item.name + (item.problem ? " · 待配置" : "")),
           item.problem && node("p", "error", item.problem),
+          item.script && node("pre", "", item.script),
           item.command && node("pre", "", pretty(item.command)),
           item.cwd && node("p", "subtle", "工作目录 " + item.cwd),
           item.stdin && node("pre", "", "标准输入\n" + item.stdin),

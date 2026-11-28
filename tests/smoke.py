@@ -272,6 +272,7 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         encoding="utf-8",
+        env=dict(os.environ, APPDATA=tmp, XDG_CONFIG_HOME=tmp),
     ) as dashboard:
         try:
             url = urllib.parse.urlsplit(dashboard.stdout.readline().strip())
@@ -307,6 +308,43 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             assert Path(checked["executable"]).resolve() == EXE
             assert checked["arguments"] == ["demo", "normalize"]
             assert Path(checked["cwd"]).resolve() == path.parent.resolve()
+
+            preview_tool = {
+                "name": "test_preview", "description": "Preview quoting", "kind": "cli",
+                "target": str(EXE), "localOnly": True,
+                "inputs": {"text": {"type": "string"}}, "args": ["demo", "normalize", "{{input.text}}"],
+            }
+            imported = dashboard_call("/api/validate-tool", "POST", preview_tool)
+            assert imported == preview_tool
+            assert dashboard_call("/api/catalog")["revision"] == saved["revision"]
+            actual = 'one "two" C:\\somewhere\\'
+            preview = dashboard_call("/api/command-preview", "POST", {
+                "tool": preview_tool, "arguments": {"text": actual},
+            })
+            assert preview["arguments"][-1] == actual and "{{input.text}}" not in preview["line"], preview
+            settings = dashboard_call("/api/settings")
+            assert settings["closeAction"] == "ask" and settings["defaultMode"] == "cli"
+            choices = {"closeAction": "tray", "defaultMode": "pwsh", "encoding": "gbk"}
+            dashboard_call("/api/settings", "PUT", choices)
+            assert all(dashboard_call("/api/settings")[key] == value for key, value in choices.items())
+            if os.name == "nt":
+                executables = dashboard_call("/api/executables?q=powershell")
+                assert any(item["name"].lower() == "powershell.exe" and Path(item["path"]).is_file()
+                           for item in executables), executables
+                commands = [
+                    ("cmd", 'echo Alpha beta | findstr /C:"Alpha beta"', "Alpha beta"),
+                    ("powershell", """Write-Output 'Alpha "beta"'; Write-Output '二' | Out-String""", 'Alpha "beta"'),
+                ]
+                for shell, command, expected in commands:
+                    entry = {"name": "shell_demo", "description": "Shell demo", "kind": "cli",
+                             "shell": shell, "command": command}
+                    preview = dashboard_call("/api/command-preview", "POST", {"tool": entry})
+                    assert preview["script"] == command and preview["privilege"], preview
+                    tested = dashboard_call("/api/run", "POST", {
+                        "config": {"version": 1, "tools": [entry], "flows": []},
+                        "name": entry["name"], "arguments": {},
+                    })["result"]
+                    assert tested["exitCode"] == 0 and expected in tested["stdout"], tested
 
             remaining = saved["config"]
             remaining["flows"] = []

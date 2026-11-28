@@ -7,6 +7,7 @@
   <link rel="icon" href="/icon.ico">
   <link rel="stylesheet" href="/app.css">
   <script src="/operations.js" defer></script>
+  <script src="/commands.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body class="workbench">
@@ -26,7 +27,7 @@
       <div class="sidebar-footer"><span class="local-dot"></span><span>本机工作台</span><span id="version"></span></div>
     </aside>
     <main id="workspace" aria-label="工作台">
-      <header class="topline"><span id="breadcrumb">工作台</span><div class="actions"><button class="btn small" type="button" id="command-palette">运行命令 <kbd>/</kbd></button><a class="btn small guide-link" href="/guide.html" rel="noopener">使用手册</a></div></header>
+      <header class="topline"><span id="breadcrumb">工作台</span><div class="actions"><button class="btn small" type="button" id="command-palette">运行命令 <kbd>/</kbd></button><button class="btn small" id="settings-button" type="button">设置</button><a class="btn small guide-link" href="/guide.html" rel="noopener">使用手册</a></div></header>
       <div class="content" id="content" aria-live="off">
         <h1>正在连接本地工作台</h1>
       </div>
@@ -39,6 +40,13 @@
       <p id="confirmation-message"></p>
       <div class="dialog-footer"><button class="btn" value="cancel" autofocus>取消</button><button id="confirmation-accept" class="btn primary" value="accept"></button></div>
     </form>
+  </dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="settings-content">
+      <header class="modal-heading"><h2 id="settings-title">设置</h2></header>
+      <div class="modal-body"></div>
+      <div class="dialog-footer"></div>
+    </div>
   </dialog>
   <div id="toast" role="status" hidden></div>
 </body>

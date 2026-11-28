@@ -60,6 +60,25 @@ jobs:
         if: runner.os == 'Windows'
         run: python tests/desktop_smoke.py dist/local-mcp-kit.exe
 
+      - name: Build Windows test downloads
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        env:
+          GOOS: windows
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist/preview
+          GOARCH=amd64 go build -trimpath -ldflags='-H=windowsgui -s -w' -o dist/preview/local-mcp-kit-windows-x64.exe .
+          GOARCH=arm64 go build -trimpath -ldflags='-H=windowsgui -s -w' -o dist/preview/local-mcp-kit-windows-arm64.exe .
+          (cd dist/preview && sha256sum *.exe > SHA256SUMS.txt)
+
+      - name: Upload Windows test downloads
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-mcp-kit-windows-test
+          path: dist/preview
+          if-no-files-found: error
+
       - name: Test MySQL queries and flow conditions
         if: runner.os == 'Linux'
         env:

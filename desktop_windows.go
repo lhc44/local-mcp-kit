@@ -23,6 +23,7 @@ const (
 	openCommand              = 100
 	quitCommand              = 101
 	browserCommand           = 102
+	settingsCommand          = 103
 	startupTimer             = 1
 	desktopMessageWebReady   = 0x8002
 	desktopMessageWebPainted = 0x8003
@@ -118,7 +119,7 @@ type desktopNotifyIcon struct {
 type desktop struct {
 	window, icon, smallIcon, taskbarCreated uintptr
 	host, status, browserButton             uintptr
-	inTray, ready, painted, failed          bool
+	inTray, ready, painted, failed, closing bool
 	controller                              *edge.ICoreWebView2Controller
 	url                                     string
 	stderr                                  io.Writer
@@ -402,6 +403,7 @@ func (d *desktop) showMenu() {
 	}
 	defer destroyMenu.Call(menu)
 	appendMenu.Call(menu, 0, openCommand, uintptr(unsafe.Pointer(desktopString("打开工作台"))))
+	appendMenu.Call(menu, 0, settingsCommand, uintptr(unsafe.Pointer(desktopString("设置"))))
 	appendMenu.Call(menu, 0, browserCommand, uintptr(unsafe.Pointer(desktopString("用浏览器打开"))))
 	appendMenu.Call(menu, 0x800, 0, 0) // MF_SEPARATOR
 	appendMenu.Call(menu, 0, quitCommand, uintptr(unsafe.Pointer(desktopString("退出"))))
@@ -436,11 +438,7 @@ func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr)
 			d.resize()
 		}
 	case 0x0010: // WM_CLOSE
-		if d.inTray {
-			showWindow.Call(window, 0) // SW_HIDE
-		} else {
-			destroyWindow.Call(window)
-		}
+		d.closeRequested()
 		return 0
 	case 0x0111: // WM_COMMAND
 		switch uint16(wparam) {
@@ -449,6 +447,9 @@ func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr)
 			return 0
 		case quitCommand:
 			destroyWindow.Call(window)
+			return 0
+		case settingsCommand:
+			d.openSettings()
 			return 0
 		case browserCommand:
 			d.openBrowser()
