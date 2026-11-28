@@ -158,12 +158,18 @@ func (tool Tool) launcher(base string) (string, []string, error) {
 
 func (tool Tool) launcherWithFiles(base string, bundled func(string) bool) (string, []string, error) {
 	command := tool.Target
-	if tool.Kind == "cli" && command == kitExecutable {
+	if tool.Kind == "cli" && tool.Shell == "" && command == kitExecutable {
 		exe, err := os.Executable()
 		return exe, nil, err
 	}
 	var prefix []string
-	if tool.Kind != "cli" {
+	if tool.Shell != "" {
+		var err error
+		command, prefix, err = tool.shellLauncher()
+		if err != nil {
+			return "", nil, err
+		}
+	} else if tool.Kind != "cli" {
 		target := resolvePath(base, tool.Target)
 		if !bundled(target) {
 			if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
@@ -210,33 +216,25 @@ func duration(seconds, fallback int) time.Duration {
 }
 
 func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawMessage) Result {
-	values, err := validateArguments(args, tool.Inputs)
+	plan, err := tool.plan(base, args, true)
 	if err != nil {
 		return failure(err)
 	}
-	executable, argv, err := tool.launcher(base)
-	if err != nil {
-		return failure(err)
-	}
-	render := func(s string) string {
-		return slotPattern.ReplaceAllStringFunc(s, func(slot string) string {
-			return values[slot[8:len(slot)-2]]
-		})
-	}
-	for _, template := range tool.Args {
-		argv = append(argv, render(template))
+	if plan.Problem != "" {
+		return failure(errors.New(plan.Problem))
 	}
 	ctx, cancel := context.WithTimeout(ctx, duration(tool.Timeout, 30))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, argv...)
+	cmd := exec.CommandContext(ctx, plan.Executable, plan.Arguments...)
 	configureProcess(cmd)
-	cmd.Dir = resolvePath(base, tool.Cwd)
+	configureCommandLine(cmd, plan)
+	cmd.Dir = plan.Cwd
 	cmd.WaitDelay = time.Second
 	if tool.Kind == "python" {
 		cmd.Env = append(cmd.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 	}
 	var stdout, stderr limitedOutput
-	cmd.Stdin = strings.NewReader(render(tool.Stdin))
+	cmd.Stdin = strings.NewReader(plan.Stdin)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()

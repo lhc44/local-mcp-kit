@@ -19,10 +19,10 @@
     </nav>
     <section class="panel panel-pad form-stack" id="first">
       <h2>先注册一个固定命令</h2>
-      <p>双击 Windows EXE 打开桌面工作台。关窗口会收进托盘，点图标可恢复，右键选「退出」可结束工作台。桌面页面加载失败时，可点窗口上的「用浏览器打开」。</p>
+      <p>双击 Windows EXE 打开桌面工作台。关窗口可选择最小化到托盘或直接退出。托盘右键的「设置」可修改关闭行为和新工具的默认选项。桌面页面加载失败时，可点窗口上的「用浏览器打开」。</p>
       <ol>
         <li>在工作台打开 <strong>工具库 → 添加本地命令</strong>。</li>
-        <li>工具名称填 <code>who_am_i</code>，说明填「显示当前 Windows 用户」，类型选「命令行程序」。</li>
+        <li>工具名称填 <code>who_am_i</code>，说明填「显示当前 Windows 用户」，类型选「直接运行 EXE / CLI」。</li>
         <li>可执行程序填 <code>whoami.exe</code>，命令行参数和 MCP 入参留空。</li>
         <li>点 <strong>检查启动配置</strong>，可以看到找到的程序、参数和工作目录。保存后点 <strong>试运行 → 执行</strong>，查看退出码和用户名。</li>
       </ol>
@@ -40,6 +40,10 @@
       <p>工作台直接启动可执行文件。PowerShell 的 <code>Get-ChildItem</code>、别名 <code>dir</code>、管道 <code>|</code> 和重定向 <code>&gt;</code> 由 Shell 解析。需要组合这些操作时，可把步骤写进一个可信的 <code>.ps1</code> 文件，再注册 <code>powershell.exe</code>，参数逐行填 <code>-NoProfile</code>、<code>-File</code> 和脚本完整路径。</p>
     </section>
     <section class="panel panel-pad form-stack" id="runtimes">
+      <h2>在 CMD 或 PowerShell 中运行</h2>
+      <p>直接启动 Git 之类的程序时，选「直接运行 EXE / CLI」。输入 <code>dir /b</code> 则选 CMD。输入 <code>Get-ChildItem</code> 可选 Windows PowerShell 5.1，或已安装的 PowerShell 7+。程序与解释器都可通过「查找路径」定位。试运行会显示实际命令与当前权限。</p>
+      <p>自由命令可在编辑工具时保存，也可在试运行时临时修改。执行后自动切到「运行结果」，用「参数与命令」返回继续编辑。</p>
+      <p>点「工具库 → 导入工具 JSON」，复制给 AI 的提示词，粘贴生成的 JSON，再检查并保存草稿。工具默认仅本机可用。</p>
       <h2>Python 和 JAR 也是命令行调用</h2>
       <div class="stats-scroll"><table class="stats-table">
         <thead><tr><th>终端里怎么运行</th><th>表单类型与字段</th></tr></thead>

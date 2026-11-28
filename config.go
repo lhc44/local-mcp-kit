@@ -59,6 +59,8 @@ type Tool struct {
 	Connection  string               `json:"connection,omitempty"`
 	SQL         string               `json:"sql,omitempty"`
 	Bind        []string             `json:"bind,omitempty"`
+	Shell       string               `json:"shell,omitempty"`
+	Command     string               `json:"command,omitempty"`
 	Runtime     string               `json:"runtime,omitempty"`
 	Args        []string             `json:"args,omitempty"`
 	Stdin       string               `json:"stdin,omitempty"`
@@ -266,6 +268,9 @@ func (tool Tool) validate() error {
 	if err := tool.EntryOptions.validate(); err != nil {
 		return err
 	}
+	if err := tool.validateShell(); err != nil {
+		return err
+	}
 	if tool.Kind == "mysql" {
 		return tool.validateMySQL()
 	}
@@ -288,7 +293,7 @@ func (tool Tool) validate() error {
 	default:
 		return fmt.Errorf("unknown kind %q", tool.Kind)
 	}
-	if strings.TrimSpace(tool.Target) == "" || strings.Contains(tool.Target, "{{") ||
+	if (tool.Shell == "" && strings.TrimSpace(tool.Target) == "") || strings.Contains(tool.Target, "{{") ||
 		strings.Contains(tool.Runtime, "{{") || strings.Contains(tool.Cwd, "{{") {
 		return errors.New("target is required; target, runtime and cwd are fixed")
 	}

@@ -123,9 +123,9 @@ function toast(message) {
   toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
 }
 
-async function api(route, method = "GET", data) {
+async function api(route, method = "GET", data, signal) {
   const response = await fetch("/api/" + route, {
-    method,
+    method, signal,
     headers: { "X-Local-MCP-Key": sessionKey, "Content-Type": "application/json" },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
@@ -200,6 +200,8 @@ document.querySelector(".guide-link").addEventListener("click", async event => {
   if (await allowNavigation()) location.assign("/guide.html");
 });
 
+document.querySelector("#settings-button").addEventListener("click", openWorkbenchSettings);
+
 function render() {
   content.dataset.view = state.editor ? "editor" : state.page;
   document.querySelector("#breadcrumb").textContent = "工作台 / " + titles[state.page];
@@ -220,15 +222,18 @@ function render() {
   }
 }
 
-function openDialog(title, build) {
+function openDialog(title, build, wide = false) {
+  dialog.classList.toggle("wide-dialog", wide);
   const heading = node("h2", "", title);
   heading.id = "dialog-title";
   const body = build();
   const footer = body.querySelector(":scope > .dialog-footer");
+  const tabs = body.querySelector(":scope > .run-tabs");
   footer?.remove();
+  tabs?.remove();
   dialogContent.replaceChildren(node("header", "modal-heading", heading,
     button("×", () => dialog.close(), "small modal-close", "关闭")),
-    node("div", "modal-body", body), footer || "");
+    tabs || "", node("div", "modal-body", body), footer || "");
   if (!dialog.open) dialog.showModal();
   else dialogContent.querySelector(".modal-close").focus();
 }
@@ -290,7 +295,7 @@ function renderTools() {
   const items = state.config.tools;
   const add = () => editTool(null);
   const head = heading("工具库", "",
-    button("工具预设", toolPresets), button("依赖检查", dependenciesDialog),
+    button("工具预设", toolPresets), button("导入工具 JSON", importAgentTool), button("依赖检查", dependenciesDialog),
     button("管理全部模板与资源", () => openContextCatalog("tools")),
     items.length ? button("载入示例", loadSample) : null, button("添加 MySQL 查询", () => editQuery()), button("＋ 添加本地命令", add, "primary"));
   const failure = errorBox();
@@ -358,97 +363,119 @@ function editTool(original, preset) {
     const name = input(source.name, "如 normalize_text");
     name.readOnly = Boolean(original);
     const description = input(source.description, "如 整理文本中的空白");
-    const type = select([["cli", "命令行程序"], ["python", "Python 脚本"], ["jar", "可执行 JAR"]], source.kind || "cli");
+    const type = select(commandModes, source.shell || source.kind || state.preferences?.defaultMode || "cli");
     const target = input(source.target);
     const targetField = field("", target, " ");
     const args = textarea((source.args || []).join("\n"), "如 --version");
     const runtime = input(source.runtime, "默认从 PATH 查找");
     const runtimeField = field("解释器路径", runtime);
+    const command = textarea(source.command || "", "输入要执行的 Shell 命令", 5, "code");
+    const commandField = field("最终命令（可编辑）", command, "支持对应 Shell 的内置命令与管道。要传入 MCP 参数，可使用下方的标准输入模板。");
+    const targetPicker = executablePicker(target, () => target.value || (shellModes.includes(type.value) ? type.value : ""));
+    const runtimePicker = executablePicker(runtime, () => runtime.value || (type.value === "jar" ? "java" : "python"));
+    targetField.append(targetPicker);
+    runtimeField.append(runtimePicker);
     const launchHelp = {
       cli: ["可执行程序", "如 whoami.exe 或 C:\\Tools\\tool.exe", "已在 PATH 中的程序可只填名称。其他程序请填完整路径。"],
       python: ["Python 脚本路径", "如 C:\\Tools\\script.py", "会用 Python 启动此脚本。脚本相对路径以配置文件目录为起点。"],
       jar: ["JAR 文件路径", "如 C:\\Tools\\tool.jar", "会用 Java 的 -jar 参数启动。JAR 相对路径以配置文件目录为起点。"],
     };
-    const syncType = () => {
-      const [label, placeholder, hint] = launchHelp[type.value];
-      runtimeField.hidden = type.value === "cli";
-      runtime.placeholder = type.value === "jar" ? "默认使用 PATH 中的 java" : "默认使用 PATH 中的 python";
-      targetField.querySelector("label").textContent = label;
-      targetField.querySelector("small").textContent = hint;
-      target.placeholder = placeholder;
-    };
-    type.addEventListener("change", syncType);
-    syncType();
     const argJSON = textarea(pretty(source.args || []), "[]", 3, "code");
     const exactArgs = input("", "", "checkbox");
     const hasMultiline = (source.args || []).some(line => /[\r\n]/.test(line) || !line.trim());
     exactArgs.checked = hasMultiline;
-    const argField = field("命令行参数", args, "每行一个参数。不需要参数时留空。用 {{input.参数名}} 填入调用时提供的值。");
+    const argField = field("命令行参数", args, "每行一个参数。用 {{input.参数名}} 引用调用时提供的值。");
     const exactField = field("参数数组 JSON", argJSON, "用于空参数、参数内换行和其他需要逐字保留的参数。");
-    exactField.hidden = !hasMultiline;
-    argField.hidden = hasMultiline;
-    exactArgs.addEventListener("change", () => {
-      if (exactArgs.checked && !hasMultiline) argJSON.value = pretty(args.value.split(/\r?\n/).filter(line => line.trim()));
-      exactField.hidden = !exactArgs.checked;
-      argField.hidden = exactArgs.checked;
+    const exactToggle = node("label", "actions", exactArgs, "使用参数数组 JSON");
+    function syncType() {
+      const shell = shellModes.includes(type.value);
+      const [label, placeholder, hint] = shell
+        ? ["Shell 路径（可选）", "自动查找 " + type.value, "留空使用本机搜索结果，也可选择安装路径。"]
+        : launchHelp[type.value];
+      runtimeField.hidden = type.value !== "python" && type.value !== "jar";
+      runtime.placeholder = type.value === "jar" ? "默认使用 PATH 中的 java" : "默认使用 PATH 中的 python";
+      targetPicker.hidden = !shell && type.value !== "cli";
+      targetField.querySelector("label").textContent = label;
+      targetField.querySelector("small").textContent = hint;
+      target.placeholder = placeholder;
+      commandField.hidden = !shell;
+      argField.hidden = shell || exactArgs.checked;
+      exactToggle.hidden = shell;
+      exactField.hidden = shell || !exactArgs.checked;
+    }
+    let previousType = type.value;
+    type.addEventListener("change", () => {
+      if (shellModes.includes(previousType) || shellModes.includes(type.value)) target.value = "";
+      previousType = type.value;
+      syncType();
     });
+    exactArgs.addEventListener("change", () => {
+      if (exactArgs.checked) argJSON.value = pretty(args.value.split(/\r?\n/).filter(line => line.trim()));
+      else {
+        try {
+          const values = json(argJSON.value);
+          if (!Array.isArray(values) || values.some(value => typeof value !== "string" || !value.trim() || /[\r\n]/.test(value))) {
+            throw new Error("请保留参数数组 JSON 来编辑空参数或包含换行的参数。");
+          }
+          args.value = values.join("\n");
+        } catch (err) {
+          exactArgs.checked = true;
+          toast(err.message);
+        }
+      }
+      syncType();
+    });
+    syncType();
     const cwd = input(source.cwd, "默认使用配置文件所在目录");
     const stdin = textarea(source.stdin || "", "{{input.text}}");
     const timeout = input(source.timeoutSeconds || "", "默认 30", "number");
-    const encoding = select([["", "UTF-8（默认）"], ["gbk", "GBK"], ["gb18030", "GB18030"]], source.encoding === "utf-8" ? "" : source.encoding || "");
-    const parameters = parameterEditor(source.inputs);
+    const encoding = select([["", "UTF-8（默认）"], ["gbk", "GBK"], ["gb18030", "GB18030"]], source.encoding === "utf-8" ? "" : source.encoding ?? (original || preset ? "" : state.preferences?.encoding || ""));
+    const parameters = parameterEditor(source.inputs, { changed: () => refresh() });
     const advanced = node("details", "", node("summary", "", "高级选项"),
       node("div", "form-stack",
         runtimeField,
         field("工作目录", cwd),
         field("标准输入模板 stdin", stdin, "适用于从标准输入读取文本或数据的程序。"),
         node("div", "grid-two", field("超时秒数", timeout), field("输出编码", encoding)),
-        node("label", "actions", exactArgs, "使用参数数组 JSON"),
+        exactToggle,
         exactField));
     advanced.open = hasMultiline;
     const error = errorBox();
-    const build = () => {
+    const build = (requireIdentity = true) => {
       const toolName = name.value.trim();
-      checkIdentity(toolName, description.value);
-      if (!target.value.trim()) throw new Error("请输入本机程序或脚本路径。");
-      const argumentList = exactArgs.checked ? json(argJSON.value) : args.value.split(/\r?\n/).filter(line => line.trim());
+      if (requireIdentity) checkIdentity(toolName, description.value);
+      const shell = shellModes.includes(type.value);
+      if (requireIdentity && !shell && !target.value.trim()) throw new Error("请输入本机程序或脚本路径。");
+      if (requireIdentity && shell && !command.value.trim()) throw new Error("请输入要执行的 Shell 命令。");
+      const argumentList = shell ? [] : exactArgs.checked ? json(argJSON.value) : args.value.split(/\r?\n/).filter(line => line.trim());
       if (!Array.isArray(argumentList) || argumentList.some(value => typeof value !== "string")) throw new Error("命令行参数需为字符串数组。");
-      const tool = { name: toolName, description: description.value.trim(), kind: type.value,
+      const tool = { name: requireIdentity ? toolName : "command_preview",
+        description: requireIdentity ? description.value.trim() : "命令预览",
+        kind: shell ? "cli" : type.value,
         target: target.value.trim(), args: argumentList, inputs: parameters.read() };
-      if (type.value !== "cli" && runtime.value.trim()) tool.runtime = runtime.value.trim();
+      if (shell) Object.assign(tool, { shell: type.value, command: command.value });
+      if (type.value === "python" || type.value === "jar") {
+        if (runtime.value.trim()) tool.runtime = runtime.value.trim();
+      }
       if (cwd.value.trim()) tool.cwd = cwd.value.trim();
       if (stdin.value) tool.stdin = stdin.value;
       if (timeout.value) tool.timeoutSeconds = Number(timeout.value);
       if (encoding.value) tool.encoding = encoding.value;
-      return { tool, config: withEntry("tools", tool, original?.name) };
-    };
-    const preview = node("div", "form-stack");
-    function clearPreview() {
-      preview.replaceChildren();
-    }
-    const check = button("检查启动配置", async () => {
-      check.disabled = true;
-      showError(error);
-      clearPreview();
-      const revision = JSON.stringify(Array.from(dialogContent.querySelectorAll("input, textarea, select"), el => [el.value, el.checked]));
-      try {
-        const result = await api("check-tool", "POST", build().tool);
-        const current = JSON.stringify(Array.from(dialogContent.querySelectorAll("input, textarea, select"), el => [el.value, el.checked]));
-        if (preview.isConnected && revision === current) {
-          preview.replaceChildren(node("p", "notice", "已找到程序。检查过程未启动程序。"),
-            node("pre", "", "程序  " + result.executable + "\n参数  " + JSON.stringify(result.arguments) + "\n工作目录  " + result.cwd));
+      if (!original && preset) {
+        for (const key of ["localOnly", "group", "tags", "resources"]) {
+          if (preset[key] !== undefined) tool[key] = preset[key];
         }
-      } catch (err) {
-        showError(error, localError(err));
-      } finally {
-        check.disabled = false;
       }
-    });
+      return tool;
+    };
+    const preview = commandPreviewPane();
+    const refresh = () => preview.queue(() => build(false));
+    const check = button("检查启动配置", () => preview.queue(() => build(false), undefined, true));
     const submit = button("保存工具", async () => {
       submit.disabled = true;
       showError(error);
       try {
-        await save(build().config);
+        await save(withEntry("tools", build(), original?.name));
         dialog.close();
         render();
       } catch (err) {
@@ -458,18 +485,23 @@ function editTool(original, preset) {
       }
     }, "primary");
     const form = node("div", "form-stack",
-      node("div", "grid-two", field("工具名称", name), field("启动模板", type)),
-      field("工具说明", description), targetField,
-      argField, node("div", "", node("h3", "", "MCP 入参"), parameters.element),
-      advanced, error, preview, node("div", "dialog-footer", button("取消", () => dialog.close()), check, submit));
-    form.addEventListener("input", clearPreview);
-    form.addEventListener("change", clearPreview);
-    return form;
-  });
+      node("div", "grid-two", field("工具名称", name), field("启动方式", type)),
+      field("工具说明", description), targetField, commandField, argField,
+      node("div", "", node("h3", "", "MCP 入参"), parameters.element),
+      advanced, error,
+      preset?.localOnly && node("p", "caption", "此草稿保存后仅本机可用，可在分组与发布中修改。"));
+    form.addEventListener("input", refresh);
+    form.addEventListener("change", refresh);
+    refresh();
+    return node("div", "command-layout", form, preview.element,
+      node("div", "dialog-footer", button("取消", () => dialog.close()), check, submit));
+  }, true);
 }
 
 function localError(error) {
   const text = error.message || String(error);
+  if (text.includes("free-form shell requires fixed")) return "请输入固定的 Shell 命令。MCP 参数可通过标准输入模板传递。";
+  if (text.includes("CMD accepts a single")) return "CMD 自由命令仅支持一行。多行命令可使用 PowerShell。";
   if (text.includes("invalid or duplicate name")) return "名称格式无效或已存在。请检查工具名或步骤 ID。\n" + text;
   if (text.includes("reference must point to a previous step")) return "引用只能指向排在当前步骤之前的步骤。\n" + text;
   if (text.includes("unknown registered tool")) return "此工具仍被工作流引用，或引用的工具已不存在。\n" + text;
@@ -542,38 +574,101 @@ function tryRun(config, entry, locate, onTrace) {
     const result = node("div", "form-stack");
     const steps = node("div", "form-stack");
     const detail = node("div", "form-stack");
+    const resultPane = node("section", "form-stack", result, detail);
+    const readArgs = () => Object.fromEntries(controls.map(([name, param, ctrl]) => [name, toolValue(ctrl.value, param.type)]));
+    const preview = !isFlow && entry.kind !== "mysql" ? commandPreviewPane() : null;
+    const override = entry.shell ? textarea(entry.command, "", 4, "code") : null;
+    const toolForRun = () => override ? { ...entry, command: override.value } : entry;
+    const refresh = () => preview?.queue(toolForRun, readArgs);
+    const inputPane = node("section", preview ? "command-layout" : "form-stack",
+      node("div", "form-stack", file && field("从 CSV 文件读取对账单", file),
+        ...controls.map(([name, param, control]) => field(name, control, param.description)),
+        override && field("本次运行的最终命令", override, "可临时修改，修改只用于这次试运行。"),
+        !controls.length && !override && node("p", "caption", "此工具无需输入参数。"), error),
+      preview?.element);
+    inputPane.addEventListener("input", refresh);
+    inputPane.addEventListener("change", refresh);
+    refresh();
+
+    const tabs = node("div", "run-tabs");
+    tabs.setAttribute("role", "tablist");
+    const tabControls = [
+      [button("参数与命令", () => selectTab(0), "small"), inputPane],
+      [button("运行结果", () => selectTab(1), "small"), resultPane],
+    ];
+    for (const [tab, pane] of tabControls) {
+      tab.id = "run-tab-" + (++fieldSequence);
+      pane.id = "run-pane-" + fieldSequence;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", pane.id);
+      pane.setAttribute("role", "tabpanel");
+      pane.setAttribute("aria-labelledby", tab.id);
+      tabs.append(tab);
+    }
+    function selectTab(index, focus = false) {
+      tabControls.forEach(([tab, pane], position) => {
+        const selected = index === position;
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        pane.hidden = !selected;
+        if (selected && focus) tab.focus();
+      });
+      const area = tabs.nextElementSibling;
+      if (area) area.scrollTop = 0;
+    }
+    tabs.addEventListener("keydown", event => {
+      const current = tabControls.findIndex(([tab]) => tab === event.target);
+      if (current < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      selectTab(event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - current, true);
+    });
+    result.append(node("p", "caption", "执行后，输出、错误和耗时会显示在这里。"));
+    selectTab(0);
     let controller;
     const stop = button("停止试运行", () => controller?.abort(), "small");
     stop.hidden = true;
     const run = button("执行", async () => {
-      run.disabled = true;
-      stop.hidden = !isFlow;
-      run.textContent = "运行中…";
       showError(error);
-      result.replaceChildren();
+      let args, draft = config;
+      try {
+        args = readArgs();
+        if (override) {
+          if (!override.value.trim()) throw new Error("请输入本次要执行的 Shell 命令。");
+          draft = { ...config, tools: config.tools.map(tool => tool.name === entry.name ? toolForRun() : tool) };
+        }
+      } catch (err) {
+        selectTab(0, true);
+        showError(error, localError(err));
+        return;
+      }
+      run.disabled = true;
+      stop.hidden = false;
+      run.textContent = "运行中…";
+      result.replaceChildren(node("p", "notice", "正在执行…"));
       steps.replaceChildren();
       detail.replaceChildren();
+      selectTab(1, true);
       controller = new AbortController();
       const cancel = () => controller?.abort();
       dialog.addEventListener("close", cancel, { once: true });
       try {
-        const args = Object.fromEntries(controls.map(([name, param, ctrl]) => [name, toolValue(ctrl.value, param.type)]));
+        let data;
         if (isFlow) {
           detail.append(node("h3", "", "逐步调试"), steps);
           onTrace?.(null);
-          const final = await streamDebug(config, entry.name, args, step => {
+          data = await streamDebug(draft, entry.name, args, step => {
             steps.append(traceStep(step, locate));
             onTrace?.(step);
           }, controller.signal);
-          showRunResult(result, final);
-          if (!final.result.error && final.result.stdout) {
-            result.append(button("下载输出", () => downloadText(entry.name + ".txt", final.result.stdout), "small"));
-          }
         } else {
-          showRunResult(result, await api("run", "POST", { config, name: entry.name, arguments: args }));
+          data = await api("run", "POST", { config: draft, name: entry.name, arguments: args }, controller.signal);
         }
+        showRunResult(result, data);
+        if (data.result.stdout) result.append(node("div", "actions",
+          button("复制输出", () => copyCommandText(data.result.stdout, "输出"), "small"),
+          button("下载输出", () => downloadText(entry.name + ".txt", data.result.stdout), "small")));
       } catch (err) {
-        showError(error, err.name === "AbortError" ? "试运行已取消。" : localError(err));
+        result.replaceChildren(node("p", "error", err.name === "AbortError" ? "试运行已取消。" : localError(err)));
       } finally {
         dialog.removeEventListener("close", cancel);
         controller = null;
@@ -582,11 +677,8 @@ function tryRun(config, entry, locate, onTrace) {
         run.textContent = "执行";
       }
     }, "primary");
-    return node("div", "form-stack",
-      file && field("从 CSV 文件读取对账单", file),
-      ...controls.map(([name, param, control]) => field(name, control, param.description)),
-      error, result, detail, node("div", "dialog-footer", stop, run));
-  });
+    return node("div", "form-stack", tabs, inputPane, resultPane, node("div", "dialog-footer", stop, run));
+  }, Boolean(!isFlow && entry.kind !== "mysql"));
 }
 
 function renderFlows() {
@@ -1395,9 +1487,11 @@ async function notifyDesktop(stage) {
   });
 }
 
-api("catalog").then(async snapshot => {
+Promise.all([api("catalog"), api("settings").catch(() => null)]).then(async ([snapshot, preferences]) => {
+  state.preferences = preferences;
   updateSnapshot(snapshot);
   render();
+  if (launch.get("settings") === "1") openWorkbenchSettings();
   if (!nativeWorkbench || !getComputedStyle(document.documentElement).getPropertyValue("--page").trim()) return;
   await notifyDesktop("ready");
   requestAnimationFrame(() => requestAnimationFrame(() => { void notifyDesktop("painted"); }));
@@ -1720,14 +1814,20 @@ function editMySQLConnection(original, afterSave) {
       return { name: name.value.trim(), host: host.value.trim(), port: Number(port.value || 3306),
         database: database.value.trim(), user: user.value.trim(), passwordEnv: passwordEnv.value.trim(), localNoTls: plain.checked };
     };
+    const connectionStatus = node("p", "caption", "可以先测试连接，再保存配置。");
+    connectionStatus.setAttribute("role", "status");
     const ping = button("测试连接", async () => {
       ping.disabled = true;
       showError(error);
+      connectionStatus.className = "caption";
+      connectionStatus.textContent = "正在测试连接…";
       try {
         await api("mysql/ping", "POST", { connection: connection(), password: password.value });
-        toast("MySQL 连接成功。");
+        connectionStatus.className = "notice";
+        connectionStatus.textContent = "MySQL 连接成功。";
       } catch (err) {
-        showError(error, localError(err));
+        connectionStatus.className = "error";
+        connectionStatus.textContent = localError(err);
       } finally {
         ping.disabled = false;
       }
@@ -1764,7 +1864,7 @@ function editMySQLConnection(original, afterSave) {
         showError(error, localError(err));
       }
     }, "small");
-    return node("div", "form-stack",
+    return node("div", "form-stack", connectionStatus,
       field("连接名称", name),
       node("div", "grid-two", field("主机", host), field("端口", port)),
       node("div", "grid-two", field("数据库名", database), field("用户名", user)),

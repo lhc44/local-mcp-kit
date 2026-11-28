@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-//go:embed ui/index.html ui/app.css ui/app.js ui/operations.js ui/guide.html ui/icon.ico
+//go:embed ui/index.html ui/app.css ui/app.js ui/operations.js ui/commands.js ui/guide.html ui/icon.ico
 var uiAssets embed.FS
 
 var errStaleCatalog = errors.New("配置已被其他页面或命令修改。请备份当前编辑内容，刷新后再保存。")
@@ -144,6 +144,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.Handle("GET /app.css", http.FileServerFS(static))
 	mux.Handle("GET /app.js", http.FileServerFS(static))
 	mux.Handle("GET /operations.js", http.FileServerFS(static))
+	mux.Handle("GET /commands.js", http.FileServerFS(static))
 	mux.Handle("GET /guide.html", http.FileServerFS(static))
 	mux.Handle("GET /icon.ico", http.FileServerFS(static))
 	if d.desktopBoot != nil {
@@ -155,6 +156,11 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("GET /api/sample", d.sample)
 	mux.HandleFunc("POST /api/sample", d.installSample)
 	mux.HandleFunc("POST /api/check-tool", d.checkTool)
+	mux.HandleFunc("POST /api/command-preview", d.previewCommand)
+	mux.HandleFunc("POST /api/validate-tool", d.validateTool)
+	mux.HandleFunc("GET /api/executables", d.executables)
+	mux.HandleFunc("GET /api/settings", d.settings)
+	mux.HandleFunc("PUT /api/settings", d.settings)
 	mux.HandleFunc("POST /api/mysql/ping", d.pingMySQL)
 	mux.HandleFunc("POST /api/workspace", d.createWorkspace)
 	mux.HandleFunc("PUT /api/mysql/password", d.setMySQLPassword)
@@ -348,31 +354,20 @@ func (d *dashboard) checkTool(w http.ResponseWriter, r *http.Request) {
 		dashboardError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := validateEntry(tool.Name, tool.Description, tool.Inputs, map[string]bool{}); err != nil {
+	if err := validateCommandTool(tool); err != nil {
 		dashboardError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	if err := tool.validate(); err != nil {
-		dashboardError(w, http.StatusUnprocessableEntity, err)
-		return
-	}
-	base := filepath.Dir(d.path)
-	exe, args, err := tool.launcher(base)
+	plan, err := tool.plan(filepath.Dir(d.path), nil, false)
 	if err != nil {
 		dashboardError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	cwd := resolvePath(base, tool.Cwd)
-	// First save / trial creates the catalog directory automatically.
-	if tool.Cwd != "" {
-		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-			dashboardError(w, http.StatusUnprocessableEntity, fmt.Errorf("工作目录不可用：%s", cwd))
-			return
-		}
+	if plan.Problem != "" {
+		dashboardError(w, http.StatusUnprocessableEntity, errors.New(plan.Problem))
+		return
 	}
-	dashboardJSON(w, http.StatusOK, map[string]any{
-		"executable": exe, "arguments": append(append([]string{}, args...), tool.Args...), "cwd": cwd,
-	})
+	dashboardJSON(w, http.StatusOK, plan)
 }
 
 func (d *dashboard) stats(w http.ResponseWriter, r *http.Request) {

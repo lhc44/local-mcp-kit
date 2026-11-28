@@ -10,7 +10,7 @@ func inspectTool(tool Tool, catalog Catalog) Dependency {
 }
 
 func inspectToolWithFiles(tool Tool, catalog Catalog, bundled func(string) bool, bundledCwd bool) Dependency {
-	info := Dependency{Name: tool.Name, Kind: tool.Kind, Connection: tool.Connection, SQL: tool.SQL, Stdin: tool.Stdin}
+	info := Dependency{Name: tool.Name, Kind: tool.Kind, Connection: tool.Connection, SQL: tool.SQL, Stdin: tool.Stdin, Script: tool.Command}
 	if tool.Kind == "mysql" {
 		if _, ok := catalog.mysql[tool.Connection]; !ok {
 			info.Problem = "Select a local MySQL connection"
@@ -18,6 +18,9 @@ func inspectToolWithFiles(tool Tool, catalog Catalog, bundled func(string) bool,
 		return info
 	}
 	info.Command = append([]string{tool.Target}, tool.Args...)
+	if tool.Shell != "" && tool.Target == "" {
+		info.Command[0] = tool.Shell
+	}
 	if tool.Kind == "python" || tool.Kind == "jar" {
 		runtime := tool.Runtime
 		if runtime == "" {

@@ -48,6 +48,7 @@ type Dependency struct {
 	Connection string   `json:"connection,omitempty"`
 	SQL        string   `json:"sql,omitempty"`
 	Stdin      string   `json:"stdin,omitempty"`
+	Script     string   `json:"script,omitempty"`
 	Problem    string   `json:"problem,omitempty"`
 }
 

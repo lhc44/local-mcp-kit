@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes import wintypes
+import json
 import os
 from pathlib import Path
 import struct
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 
@@ -71,7 +73,7 @@ def eventually(action, description, seconds=35):
 
 
 with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
-    env = dict(os.environ, LOCAL_MCP_KIT_CONFIG=str(Path(temp) / "catalog.json"))
+    env = dict(os.environ, APPDATA=temp, LOCAL_MCP_KIT_CONFIG=str(Path(temp) / "catalog.json"))
     process = subprocess.Popen([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
         def workbench():
@@ -88,16 +90,30 @@ with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
         assert not user32.IsWindowVisible(user32.GetDlgItem(window, 102)), "loading screen still visible"
         assert user32.IsWindowVisible(window), "native workbench is hidden"
         assert_centered(window)
-        url = process.stdout.readline().decode().strip().split("#", 1)[0]
+        url, fragment = process.stdout.readline().decode().strip().split("#", 1)
+        key = urllib.parse.parse_qs(fragment)["key"][0]
         with urllib.request.urlopen(url, timeout=5) as response:
             assert b"Local MCP Kit" in response.read()
 
         if user32.GetPropW(window, "LocalMCPKit.TrayReady"):
             assert user32.PostMessageW(window, 0x0010, 0, 0)
+            def close_prompt():
+                return user32.FindWindowW("#32770", "Local MCP Kit")
+
+            prompt = eventually(close_prompt, "first close did not display the native action dialog", 5)
+            assert user32.PostMessageW(prompt, 0x0400 + 113, 1, 0)  # TDM_CLICK_VERIFICATION
+            assert user32.PostMessageW(prompt, 0x0400 + 102, 201, 0)  # TDM_CLICK_BUTTON, minimize to tray
             eventually(lambda: not user32.IsWindowVisible(window), "close did not hide to tray", 5)
+            request = urllib.request.Request(url + "api/settings", headers={"X-Local-MCP-Key": key})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                assert json.load(response)["closeAction"] == "tray"
+
             assert process.poll() is None, "closing the window stopped the tray process"
             assert user32.PostMessageW(window, 0x8001, 1, 0x0202)
             eventually(lambda: user32.IsWindowVisible(window), "tray click did not restore the window", 5)
+            assert user32.PostMessageW(window, 0x0010, 0, 0)
+            eventually(lambda: not user32.IsWindowVisible(window), "remembered close action was not applied", 5)
+            assert not close_prompt(), "remembered action still displayed a prompt"
         else:
             assert not user32.GetShellWindow(), "shell is available but tray registration failed"
             print("Windows shell is unavailable in this runner session. Native window and exit will be tested.")
