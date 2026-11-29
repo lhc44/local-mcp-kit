@@ -103,20 +103,26 @@ function commandPreviewPane() {
         status.textContent = (preview.problem || (immediate ? "启动配置检查通过" : "已解析启动配置")) +
           (preview.privilege ? " · " + preview.privilege : "");
         const dynamic = !argumentsForRun && Object.keys(tool.inputs || {}).length;
-        const commandInfo = preview.script
-          ? node("div", "form-stack", node("div", "panel-head", node("h3", "", "实际进程命令行"),
-            button("复制", () => copyCommandText(preview.line, "进程命令"), "small")),
-            node("pre", "", preview.line))
-          : node("div", "form-stack", node("div", "panel-head", node("h3", "", dynamic ? "命令模板" : "最终命令"),
-            button("复制", () => copyCommandText(preview.line, "命令"), "small")),
-            node("pre", "", preview.line));
-        details.replaceChildren(...[
-          preview.script && node("div", "form-stack", node("div", "panel-head", node("h3", "", "Shell 命令"),
-            button("复制", () => copyCommandText(preview.script, "Shell 命令"), "small")), node("pre", "", preview.script)),
-          commandInfo,
-          node("div", "form-stack", node("h3", "", "工作目录"), node("pre", "", preview.cwd)),
-          preview.stdin && node("div", "form-stack", node("h3", "", "标准输入"), node("pre", "", preview.stdin)),
-          dynamic && node("p", "caption", "试运行时填入参数，这里显示的模板会替换成实际值。")].filter(Boolean));
+        const mainText = preview.script || preview.line;
+        if (typeof mainText !== "string" || !mainText.trim()) {
+          throw new Error("没有收到可显示的命令。请检查启动配置。");
+        }
+        const title = preview.script ? "Shell 命令" : dynamic ? "命令模板" : "最终命令";
+        const commandInfo = node("div", "form-stack",
+          node("div", "output-heading", node("h3", "", title),
+            button("复制", () => copyCommandText(mainText, "命令"), "small")),
+          node("pre", "", mainText));
+        const extra = node("div", "form-stack",
+          preview.script && preview.line && node("div", "form-stack",
+            node("div", "output-heading", node("h3", "", "实际进程命令行"),
+              button("复制", () => copyCommandText(preview.line, "进程命令"), "small")),
+            node("pre", "", preview.line)),
+          preview.stdin && node("div", "form-stack", node("h3", "", "标准输入"), node("pre", "", preview.stdin)));
+        details.replaceChildren(node("div", "form-stack", commandInfo,
+          preview.cwd && node("div", "", node("h3", "", "工作目录"), node("code", "command-cwd", preview.cwd)),
+          extra.childElementCount > 0 && node("details", "", node("summary", "", "启动详情"), extra),
+          dynamic ? node("p", "caption", "试运行时会用实际输入替换命令模板中的参数。") : null));
+
       } catch (err) {
         if (ticket !== sequence) return;
         status.className = "error";
@@ -159,6 +165,7 @@ function importAgentTool() {
       try {
         if (selected.size > 128 * 1024) throw new Error("工具文件不能超过 128 KiB。");
         raw.value = (await selected.text()).replace(/^\uFEFF/, "");
+        raw.dispatchEvent(new Event("input", { bubbles: true }));
         showError(error);
       } catch (err) {
         showError(error, localError(err));
@@ -167,6 +174,7 @@ function importAgentTool() {
       }
     });
     const next = button("校验并打开草稿", async () => {
+      if (!checkRequired(dialogContent)) return;
       next.disabled = true;
       showError(error);
       try {
@@ -184,9 +192,12 @@ function importAgentTool() {
     return node("div", "form-stack",
       node("p", "", "复制提示词给 AI，描述你要的工具，再把生成的 JSON 导入草稿。"),
       node("div", "actions", button("复制 AI 提示词", () => copyCommandText(agentToolPrompt, "AI 提示词"), "small"),
-        button("填入示例", () => { raw.value = pretty(agentToolExample); }, "small"),
+        button("填入示例", () => {
+          raw.value = pretty(agentToolExample);
+          raw.dispatchEvent(new Event("input", { bubbles: true }));
+        }, "small"),
         button("从文件读取", () => file.click(), "small")),
-      field("工具 JSON", raw), file, error,
+      field("工具 JSON", raw, "", true), file, error,
       node("div", "dialog-footer", button("取消", () => dialog.close()), next));
   });
 }

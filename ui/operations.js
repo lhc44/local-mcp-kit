@@ -210,7 +210,7 @@ async function previewWorkflowPack(pack) {
       const conflicts = plan.conflicts || [];
       const issues = plan.tools.filter(item => item.problem).length;
       commit.disabled = conflicts.length > 0 || (plan.connections || []).some(slot => !bindings.connections[slot]);
-      report.replaceChildren(
+      report.replaceChildren(...[
         node("p", "", plan.description),
         node("ol", "pack-order", ...(plan.steps || []).map(step =>
           node("li", "", node("code", "", step.id), step.tool && " · " + step.tool))),
@@ -224,7 +224,7 @@ async function previewWorkflowPack(pack) {
           item.command && node("pre", "", pretty(item.command)),
           item.cwd && node("p", "subtle", "工作目录 " + item.cwd),
           item.stdin && node("pre", "", "标准输入\n" + item.stdin),
-          item.sql && node("pre", "", item.sql))));
+          item.sql && node("pre", "", item.sql)))].filter(Boolean));
     }
     async function recheck() {
       const job = ++checkID;
@@ -243,7 +243,7 @@ async function previewWorkflowPack(pack) {
         bindings.connections[slot] = value;
         void recheck();
       }, "change");
-      connections.append(field("MySQL 连接 " + slot, selection));
+      connections.append(field("MySQL 连接 " + slot, selection, "", true));
     }
     for (const tool of pack.catalog.tools.filter(item => item.kind !== "mysql")) {
       const controls = [["target", "程序或脚本"], ["runtime", "解释器"], ["cwd", "工作目录"]]
@@ -272,12 +272,13 @@ const runStatus = { success: "成功", failed: "失败", skipped: "跳过", canc
 
 function traceStep(step, locate) {
   const detail = node("details", "trace-step", node("summary", "",
-    node("code", "", step.id), node("span", "", (runStatus[step.status] || step.status) + " · " + step.elapsedMs + " ms")));
+    node("code", "", step.id), node("span", "", [runStatus[step.status] || step.status || "状态未知",
+      Number.isFinite(step.elapsedMs) ? step.elapsedMs + " ms" : ""].filter(Boolean).join(" · "))));
   detail.append(node("div", "form-stack",
     step.tool ? node("p", "", "工具 " + step.tool) : "",
     step.reason ? node("p", step.status === "failed" ? "error" : "subtle", step.reason) : "",
     step.input ? node("pre", "", "输入\n" + step.input) : "",
-    step.variable ? node("pre", "", "$" + step.variable + "  " + step.before + " → " + (step.after || "赋值失败")) : "",
+    step.variable ? node("pre", "", "$" + step.variable + "  " + (step.before ?? "未记录") + " → " + (step.after ?? "未记录")) : "",
     step.output ? node("pre", "", "输出\n" + step.output) : "",
     step.errorOutput ? node("pre", "", "标准错误\n" + step.errorOutput) : "",
     locate && button("定位积木", () => { dialog.close(); locate(step.id); }, "small")));
