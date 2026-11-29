@@ -214,7 +214,7 @@ func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawM
 	defer cancel()
 	cmd := exec.CommandContext(ctx, plan.Executable, plan.Arguments...)
 	configureProcess(cmd)
-	configureCommandLine(cmd, plan)
+	configureCommandLine(cmd, plan, tool.Encoding)
 	cmd.Dir = plan.Cwd
 	cmd.WaitDelay = time.Second
 	if tool.Kind == "python" {

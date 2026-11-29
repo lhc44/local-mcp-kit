@@ -19,9 +19,15 @@ func processCommandLine(executable string, argv []string, shell string) string {
 	return windows.ComposeCommandLine(append([]string{executable}, argv...))
 }
 
-func configureCommandLine(cmd *exec.Cmd, plan commandPlan) {
+func configureCommandLine(cmd *exec.Cmd, plan commandPlan, encoding string) {
 	if plan.Shell == "cmd" {
 		cmd.SysProcAttr.CmdLine = plan.Line
+	}
+	if useUTF8PowerShell(plan.Shell, encoding) {
+		// .NET Framework needs a console handle to set its encoding.
+		// Use a private, hidden console so the caller's code page is untouched.
+		cmd.SysProcAttr.CreationFlags = windows.CREATE_NEW_CONSOLE
+		cmd.SysProcAttr.HideWindow = true
 	}
 }
 

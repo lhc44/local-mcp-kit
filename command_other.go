@@ -21,7 +21,7 @@ func processCommandLine(executable string, argv []string, _ string) string {
 	return strings.Join(parts, " ")
 }
 
-func configureCommandLine(*exec.Cmd, commandPlan) {}
+func configureCommandLine(*exec.Cmd, commandPlan, string) {}
 
 func processPrivilege() string { return "" }
 
