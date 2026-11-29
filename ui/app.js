@@ -86,16 +86,64 @@ function select(options, value) {
   return element;
 }
 
-function field(label, control, help) {
+function field(label, control, help, required = false) {
   if (!control.id) control.id = "field-" + (++fieldSequence);
-  const title = node("label", "", label);
+  const labelText = node("span", "field-label", label);
+  labelText.id = control.id + "-label";
+  const title = node("label", "", labelText);
   title.htmlFor = control.id;
-  const hint = help ? node("small", "", help) : null;
+  control.setAttribute("aria-labelledby", labelText.id);
+  const mark = node("span", "required-mark", " *");
+  mark.setAttribute("aria-hidden", "true");
+  title.append(mark);
+  const hint = help ? node("small", "field-hint", help) : null;
+  const feedback = node("small", "field-error");
+  feedback.id = control.id + "-error";
+  feedback.hidden = true;
+  const descriptions = [feedback.id];
   if (hint) {
     hint.id = control.id + "-hint";
-    control.setAttribute("aria-describedby", hint.id);
+    descriptions.unshift(hint.id);
   }
-  return node("div", "field", title, control, hint);
+  control.setAttribute("aria-describedby", descriptions.join(" "));
+  const wrapper = node("div", "field", title, control, hint, feedback);
+  setFieldRequired(wrapper, control, required);
+  const clearError = () => {
+    control.removeAttribute("aria-invalid");
+    feedback.hidden = true;
+  };
+  control.addEventListener("input", clearError);
+  control.addEventListener("change", clearError);
+  return wrapper;
+}
+
+function setFieldRequired(wrapper, control, required) {
+  control.required = required;
+  wrapper.querySelector(".required-mark").hidden = !required;
+  if (!required) {
+    control.removeAttribute("aria-invalid");
+    wrapper.querySelector(".field-error").hidden = true;
+  }
+}
+
+function reportFieldError(control, message) {
+  const feedback = control.closest(".field").querySelector(".field-error");
+  feedback.textContent = message;
+  feedback.hidden = false;
+  control.setAttribute("aria-invalid", "true");
+  for (let details = control.closest("details"); details; details = details.parentElement.closest("details")) {
+    details.open = true;
+  }
+  control.focus();
+  control.scrollIntoView({ block: "nearest" });
+}
+
+function checkRequired(container) {
+  const missing = [...container.querySelectorAll("[required]")].find(control =>
+    !control.disabled && !control.readOnly && !control.closest("[hidden]") && !control.value.trim());
+  if (!missing) return true;
+  reportFieldError(missing, "请填写或选择此项。");
+  return false;
 }
 
 function onChange(control, callback, event = "input") {
@@ -327,7 +375,7 @@ function parameterEditor(inputs, options = {}) {
     const n = input(name, "如 text");
     const t = select(Object.entries(valueTypes), data.type);
     const d = input(data.description, "参数说明");
-    const row = node("div", "param-row", field("参数名", n), field("类型", t), field("说明", d),
+    const row = node("div", "param-row", field("参数名", n, "", true), field("类型", t, "", true), field("说明", d),
       button("×", () => { row.remove(); options.changed?.(); }, "small danger", "删除参数"));
     row.addEventListener("input", () => options.changed?.());
     rows.append(row);
@@ -370,7 +418,7 @@ function editTool(original, preset) {
     const runtime = input(source.runtime, "默认从 PATH 查找");
     const runtimeField = field("解释器路径", runtime);
     const command = textarea(source.command || "", "输入要执行的 Shell 命令", 5, "code");
-    const commandField = field("最终命令（可编辑）", command, "支持对应 Shell 的内置命令与管道。要传入 MCP 参数，可使用下方的标准输入模板。");
+    const commandField = field("最终命令（可编辑）", command, "支持对应 Shell 的内置命令与管道。要传入 MCP 参数，可使用下方的标准输入模板。", true);
     const targetPicker = executablePicker(target, () => target.value || (shellModes.includes(type.value) ? type.value : ""));
     const runtimePicker = executablePicker(runtime, () => runtime.value || (type.value === "jar" ? "java" : "python"));
     targetField.append(targetPicker);
@@ -395,7 +443,8 @@ function editTool(original, preset) {
       runtimeField.hidden = type.value !== "python" && type.value !== "jar";
       runtime.placeholder = type.value === "jar" ? "默认使用 PATH 中的 java" : "默认使用 PATH 中的 python";
       targetPicker.hidden = !shell && type.value !== "cli";
-      targetField.querySelector("label").textContent = label;
+      targetField.querySelector(".field-label").textContent = label;
+      setFieldRequired(targetField, target, !shell);
       targetField.querySelector("small").textContent = hint;
       target.placeholder = placeholder;
       commandField.hidden = !shell;
@@ -472,6 +521,7 @@ function editTool(original, preset) {
     const refresh = () => preview.queue(() => build(false));
     const check = button("检查启动配置", () => preview.queue(() => build(false), undefined, true));
     const submit = button("保存工具", async () => {
+      if (!checkRequired(form)) return;
       submit.disabled = true;
       showError(error);
       try {
@@ -485,8 +535,8 @@ function editTool(original, preset) {
       }
     }, "primary");
     const form = node("div", "form-stack",
-      node("div", "grid-two", field("工具名称", name), field("启动方式", type)),
-      field("工具说明", description), targetField, commandField, argField,
+      node("div", "grid-two", field("工具名称", name, "", true), field("启动方式", type, "", true)),
+      field("工具说明", description, "", true), targetField, commandField, argField,
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       advanced, error,
       preset?.localOnly && node("p", "caption", "此草稿保存后仅本机可用，可在分组与发布中修改。"));
@@ -531,19 +581,30 @@ function valueControl(type, value) {
   return input(value ?? "", type === "string" ? "输入文本" : "设置数值");
 }
 
-function showRunResult(element, data) {
+function showRunResult(element, data, name) {
   const { result, elapsedMs } = data;
-  const timing = " · " + elapsedMs + " ms · 退出码 " + result.exitCode;
-  const sections = [];
-  if (result.stdout) sections.push(node("h3", "", "标准输出"), node("pre", "", result.stdout));
-  if (result.stderr) sections.push(node("h3", "", "标准错误"), node("pre", "", result.stderr));
-  if (result.completedSteps?.length) sections.push(node("p", "", "已完成 " + result.completedSteps.join(" → ")));
-  if (result.skippedSteps?.length) sections.push(node("p", "", "条件跳过 " + result.skippedSteps.join("、")));
-  if (result.failedStep) sections.push(node("p", "error", "失败步骤 " + result.failedStep));
-  if (result.truncated) sections.push(node("p", "notice", "输出已截断。"));
-  element.replaceChildren(node("div", result.error ? "error" : "notice",
-    (result.error ? "执行失败" : "执行成功") + timing),
-    result.error && node("p", "", result.error), ...sections);
+  const failed = Boolean(result.error) || (Number.isInteger(result.exitCode) && result.exitCode !== 0);
+  const timing = [];
+  if (Number.isFinite(elapsedMs)) timing.push(elapsedMs + " ms");
+  if (Number.isInteger(result.exitCode) && result.exitCode >= 0) timing.push("退出码 " + result.exitCode);
+  const heading = node("div", failed ? "error run-summary" : "notice run-summary",
+    node("strong", "", failed ? "执行失败" : "执行成功"),
+    timing.length ? node("span", "", timing.join(" · ")) : null);
+  heading.setAttribute("role", "status");
+  const output = (title, value, filename) => value && node("section", "run-output",
+    node("div", "output-heading", node("h3", "", title), node("div", "actions",
+      button("复制" + title, () => copyCommandText(value, title), "small"),
+      filename && button("下载输出", () => downloadText(filename, value), "small"))),
+    node("pre", "", value));
+  element.replaceChildren(node("div", "form-stack", heading,
+    result.error && node("p", "", result.error),
+    output("标准输出", result.stdout, name + ".txt"),
+    output("标准错误", result.stderr),
+    !result.stdout && !result.stderr && !result.error && node("p", "caption", "本次运行没有输出。"),
+    result.completedSteps?.length ? node("p", "", "已完成 " + result.completedSteps.join(" → ")) : null,
+    result.skippedSteps?.length ? node("p", "", "条件跳过 " + result.skippedSteps.join("、")) : null,
+    result.failedStep && node("p", "error", "失败步骤 " + result.failedStep),
+    result.truncated && node("p", "notice", "输出已截断。")));
 }
 
 function tryRun(config, entry, locate, onTrace) {
@@ -582,8 +643,9 @@ function tryRun(config, entry, locate, onTrace) {
     const refresh = () => preview?.queue(toolForRun, readArgs);
     const inputPane = node("section", preview ? "command-layout" : "form-stack",
       node("div", "form-stack", file && field("从 CSV 文件读取对账单", file),
-        ...controls.map(([name, param, control]) => field(name, control, param.description)),
-        override && field("本次运行的最终命令", override, "可临时修改，修改只用于这次试运行。"),
+        ...controls.map(([name, param, control]) => field(name, control,
+          [param.description, param.type === "string" && "留空时传入空字符串。"].filter(Boolean).join(" "), true)),
+        override && field("本次运行的最终命令", override, "可临时修改，修改只用于这次试运行。", true),
         !controls.length && !override && node("p", "caption", "此工具无需输入参数。"), error),
       preview?.element);
     inputPane.addEventListener("input", refresh);
@@ -631,9 +693,22 @@ function tryRun(config, entry, locate, onTrace) {
       showError(error);
       let args, draft = config;
       try {
-        args = readArgs();
+        args = Object.create(null);
+        for (const [name, param, ctrl] of controls) {
+          try {
+            args[name] = toolValue(ctrl.value, param.type);
+          } catch {
+            selectTab(0);
+            reportFieldError(ctrl, param.type === "integer" ? "请填写整数。" : "请填写数字。");
+            return;
+          }
+        }
+        if (override && !override.value.trim()) {
+          selectTab(0);
+          reportFieldError(override, "请输入本次要执行的 Shell 命令。");
+          return;
+        }
         if (override) {
-          if (!override.value.trim()) throw new Error("请输入本次要执行的 Shell 命令。");
           draft = { ...config, tools: config.tools.map(tool => tool.name === entry.name ? toolForRun() : tool) };
         }
       } catch (err) {
@@ -663,10 +738,7 @@ function tryRun(config, entry, locate, onTrace) {
         } else {
           data = await api("run", "POST", { config: draft, name: entry.name, arguments: args }, controller.signal);
         }
-        showRunResult(result, data);
-        if (data.result.stdout) result.append(node("div", "actions",
-          button("复制输出", () => copyCommandText(data.result.stdout, "输出"), "small"),
-          button("下载输出", () => downloadText(entry.name + ".txt", data.result.stdout), "small")));
+        showRunResult(result, data, entry.name);
       } catch (err) {
         result.replaceChildren(node("p", "error", err.name === "AbortError" ? "试运行已取消。" : localError(err)));
       } finally {
@@ -674,7 +746,7 @@ function tryRun(config, entry, locate, onTrace) {
         controller = null;
         stop.hidden = true;
         run.disabled = false;
-        run.textContent = "执行";
+        run.textContent = "再次执行";
       }
     }, "primary");
     return node("div", "form-stack", tabs, inputPane, resultPane, node("div", "dialog-footer", stop, run));
@@ -932,7 +1004,7 @@ function renderFlowEditor() {
       choose(Math.max(0, Math.min(editor.selected, flow.steps.length - 1)));
     }, "small danger");
     const heading = node("div", "panel-head", node("h2", "", "步骤设置"), remove);
-    const identity = node("details", "step-identity", node("summary", "", "步骤 ID"), field("步骤 ID", stepName), renameError);
+    const identity = node("details", "step-identity", node("summary", "", "步骤 ID"), field("步骤 ID", stepName, "", true), renameError);
     inspector.replaceChildren(heading, node("strong", "inspector-title", blockTitle(step)), settings, identity);
   }
 
@@ -1100,6 +1172,7 @@ function renderFlowEditor() {
       paletteButton("设置变量", () => ":assign", "variable"), variableButton));
 
   const build = () => {
+    if (!checkRequired(metadata)) return null;
     update();
     checkIdentity(flow.name, flow.description);
     if (example.value.trim()) flow.example = json(example.value);
@@ -1109,7 +1182,9 @@ function renderFlowEditor() {
   };
   const run = button("试运行", () => {
     try {
-      tryRun(build(), flow, id => {
+      const config = build();
+      if (!config) return;
+      tryRun(config, flow, id => {
         const index = flow.steps.findIndex(step => step.id === id);
         if (index >= 0) {
           choose(index);
@@ -1128,7 +1203,9 @@ function renderFlowEditor() {
     saveFlow.disabled = true;
     showError(errors);
     try {
-      await save(build());
+      const config = build();
+      if (!config) return;
+      await save(config);
       if (!editor.before) metadata.open = false;
       editor.before = flow.name;
       editor.dirty = false;
@@ -1143,7 +1220,7 @@ function renderFlowEditor() {
   const metadata = node("details", "panel flow-header",
     node("summary", "", "工作流设置"),
     node("div", "form-stack flow-metadata",
-      node("div", "grid-three", field("工作流名称", name), field("工作流说明", description), field("总超时秒数", timeout)),
+      node("div", "grid-three", field("工作流名称", name, "", true), field("工作流说明", description, "", true), field("总超时秒数", timeout)),
       node("details", "", node("summary", "", "工作流输入参数"), params.element,
         field("试运行示例参数（JSON）", example))));
   metadata.open = !editor.before;
@@ -1219,6 +1296,7 @@ function editVariables(flow, mark, changed) {
           }, "small danger", "移除变量 " + key))));
     }
     const add = button("创建变量", () => {
+      if (!checkRequired(dialogContent)) return;
       const key = name.value.trim();
       if (!validName.test(key)) return showError(error, "变量名需以小写字母开头，可包含数字、下划线或连字符。");
       if (Object.hasOwn(flow.variables, key)) return showError(error, "此变量名已存在。");
@@ -1231,7 +1309,7 @@ function editVariables(flow, mark, changed) {
     refresh();
     return node("div", "form-stack",
       node("p", "", "用「设置变量」积木赋值，再在工具、判断或循环里选用它。每次运行都会重新初始化。"),
-      list, node("div", "grid-two", field("变量名", name), field("变量类型", type)), error,
+      list, node("div", "grid-two", field("变量名", name, "", true), field("变量类型", type, "", true)), error,
       node("div", "dialog-footer", button("完成", () => dialog.close()), add));
   });
 }
@@ -1431,6 +1509,7 @@ function renderAdvanced() {
   raw.addEventListener("input", () => { state.rawDirty = true; });
   const errors = errorBox();
   const apply = button("校验并保存", async () => {
+    if (!checkRequired(content)) return;
     apply.disabled = true;
     showError(errors);
     try {
@@ -1455,6 +1534,7 @@ function renderAdvanced() {
       return;
     }
     raw.value = (await file.text()).replace(/^\uFEFF/, "");
+    raw.dispatchEvent(new Event("input"));
     upload.value = "";
     state.rawDirty = true;
     toast("配置已载入编辑器。保存后才会生效。");
@@ -1475,7 +1555,7 @@ function renderAdvanced() {
     node("section", "panel panel-pad form-stack",
       node("div", "panel-head", node("h2", "", "配置 JSON"), node("div", "actions",
         button("格式化", format, "small"), button("导入", () => upload.click(), "small"), button("导出", exportFile, "small"))),
-      node("p", "subtle", state.path), raw, errors, upload));
+      node("p", "subtle", state.path), field("完整配置 JSON", raw, "", true), errors, upload));
 }
 
 async function notifyDesktop(stage) {
@@ -1639,6 +1719,7 @@ function editContext(key, original, owner) {
           if (!selected) return;
           if (selected.size > 64 * 1024) throw new Error("资源文件不能超过 64 KiB。");
           text.value = new TextDecoder("utf-8", { fatal: true }).decode(await selected.arrayBuffer());
+          text.dispatchEvent(new Event("input"));
           if (/\.json$/i.test(selected.name)) mime.value = "application/json";
           else if (/\.md$/i.test(selected.name)) mime.value = "text/markdown";
           else mime.value = "text/plain";
@@ -1663,10 +1744,12 @@ function editContext(key, original, owner) {
         const parameters = Object.keys(item.inputs || {}).map(arg => arg + " = {{input." + arg + "}}");
         text.value = "请调用关联的工具完成此请求，并返回工具结果。" +
           (parameters.length ? "\n\n传给工具的参数：\n" + parameters.join("\n") : "");
+        for (const control of [name, description, text]) control.dispatchEvent(new Event("input"));
       }, "small");
       if (tools.length) actions.append(node("div", "grid-two", field("关联工具或工作流", target), fill));
     }
     const apply = button("保存" + info.label, async () => {
+      if (!checkRequired(dialogContent)) return;
       apply.disabled = true;
       showError(error);
       try {
@@ -1697,9 +1780,9 @@ function editContext(key, original, owner) {
         apply.disabled = false;
       }
     }, "primary");
-    return node("div", "form-stack", node("div", "grid-two", field("名称", name), field("说明", description)),
-      resource && field("内容类型", mime), actions,
-      field(resource ? "资源内容" : "模板正文", text, info.help), error,
+    return node("div", "form-stack", node("div", "grid-two", field("名称", name, "", true), field("说明", description, "", true)),
+      resource && field("内容类型", mime, "", true), actions,
+      field(resource ? "资源内容" : "模板正文", text, info.help, !resource), error,
       node("div", "dialog-footer", button(owner ? "返回关联" : "取消",
         () => owner ? editEntryContext(owner.key, owner.name) : dialog.close()), apply));
   });
@@ -1817,6 +1900,7 @@ function editMySQLConnection(original, afterSave) {
     const connectionStatus = node("p", "caption", "可以先测试连接，再保存配置。");
     connectionStatus.setAttribute("role", "status");
     const ping = button("测试连接", async () => {
+      if (!checkRequired(dialogContent)) return;
       ping.disabled = true;
       showError(error);
       connectionStatus.className = "caption";
@@ -1833,6 +1917,7 @@ function editMySQLConnection(original, afterSave) {
       }
     });
     const commit = button("保存连接", async () => {
+      if (!checkRequired(dialogContent)) return;
       commit.disabled = ping.disabled = true;
       showError(error);
       try {
@@ -1865,9 +1950,9 @@ function editMySQLConnection(original, afterSave) {
       }
     }, "small");
     return node("div", "form-stack", connectionStatus,
-      field("连接名称", name),
-      node("div", "grid-two", field("主机", host), field("端口", port)),
-      node("div", "grid-two", field("数据库名", database), field("用户名", user)),
+      field("连接名称", name, "", true),
+      node("div", "grid-two", field("主机", host, "", true), field("端口", port)),
+      node("div", "grid-two", field("数据库名", database, "", true), field("用户名", user, "", true)),
       state.windowsCredentials ? field("数据库密码", password, "由当前 Windows 用户加密保存。导出的配置不含密码。") :
         field("密码环境变量", passwordEnv, "输入变量名称。启动工作台与 MCP 服务的进程都须能读取此变量。"),
       node("details", "", node("summary", "", "高级连接选项"),
@@ -1905,6 +1990,7 @@ function editQuery(original, connectionName, preset) {
       return [query, withEntry("tools", query, original?.name)];
     };
     const commit = button("保存查询", async () => {
+      if (!checkRequired(dialogContent)) return;
       showError(error);
       commit.disabled = true;
       try {
@@ -1918,9 +2004,9 @@ function editQuery(original, connectionName, preset) {
       }
     }, "primary");
     return node("div", "form-stack",
-      node("div", "grid-two", field("工具名称", name), field("连接", connection)),
-      field("工具说明", description),
-      field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。"),
+      node("div", "grid-two", field("工具名称", name, "", true), field("连接", connection, "", true)),
+      field("工具说明", description, "", true),
+      field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       field("SQL 参数顺序", order, "按问号出现顺序填写参数名，用逗号分隔。没有问号时留空。"),
       node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout))),
