@@ -596,10 +596,11 @@ function showRunResult(element, data, name) {
       button("复制" + title, () => copyCommandText(value, title), "small"),
       filename && button("下载输出", () => downloadText(filename, value), "small"))),
     node("pre", "", value));
+  const stdout = output("标准输出", result.stdout, name + ".txt");
+  const stderr = output("标准错误", result.stderr);
   element.replaceChildren(node("div", "form-stack", heading,
     result.error && node("p", "", result.error),
-    output("标准输出", result.stdout, name + ".txt"),
-    output("标准错误", result.stderr),
+    ...(failed ? [stderr, stdout] : [stdout, stderr]),
     !result.stdout && !result.stderr && !result.error && node("p", "caption", "本次运行没有输出。"),
     result.completedSteps?.length ? node("p", "", "已完成 " + result.completedSteps.join(" → ")) : null,
     result.skippedSteps?.length ? node("p", "", "条件跳过 " + result.skippedSteps.join("、")) : null,
@@ -641,7 +642,8 @@ function tryRun(config, entry, locate, onTrace) {
     const override = entry.shell ? textarea(entry.command, "", 4, "code") : null;
     const toolForRun = () => override ? { ...entry, command: override.value } : entry;
     const refresh = () => preview?.queue(toolForRun, readArgs);
-    const inputPane = node("section", preview ? "command-layout" : "form-stack",
+    const sideBySide = preview && (controls.length > 0 || override);
+    const inputPane = node("section", sideBySide ? "command-layout" : "form-stack",
       node("div", "form-stack", file && field("从 CSV 文件读取对账单", file),
         ...controls.map(([name, param, control]) => field(name, control,
           [param.description, param.type === "string" && "留空时传入空字符串。"].filter(Boolean).join(" "), true)),
