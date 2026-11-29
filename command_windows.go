@@ -14,7 +14,7 @@ func processCommandLine(executable string, argv []string, shell string) string {
 	if shell == "cmd" {
 		// cmd.exe parses the remainder of /s /c itself and expects a single
 		// pair of outer quotes, independently of normal Windows argv quoting.
-		return windows.EscapeArg(executable) + " /d /v:off /s /c \"" + argv[len(argv)-1] + "\""
+		return windows.EscapeArg(executable) + " " + strings.Join(argv[:len(argv)-1], " ") + " \"" + argv[len(argv)-1] + "\""
 	}
 	return windows.ComposeCommandLine(append([]string{executable}, argv...))
 }

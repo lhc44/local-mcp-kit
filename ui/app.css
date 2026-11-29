@@ -292,3 +292,17 @@ kbd { font-family: var(--mono); color: var(--accent); border: 1px solid var(--li
   .command-layout { grid-template-columns: minmax(0, 1fr); }
   .wide-dialog #dialog-content { height: min(88dvh, 740px); }
 }
+
+#content[data-view="tool-editor"] { height: 100%; overflow: hidden; padding-bottom: 0; }
+.tool-editor-page { display: grid; height: 100%; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+.tool-editor-scroll { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 2px 8px 16px 2px; }
+.tool-editor-page .command-layout { grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr); }
+.tool-editor-page .command-preview { background: var(--paper); }
+.tool-editor-page .query-tool-form { max-width: 1050px; }
+.tool-editor-footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 10px 0; }
+.tool-editor-footer .error { flex: 1 1 100%; }
+.history-filter > input { flex: 1 1 200px; max-width: 320px; }
+.history-filter > select { width: auto; }
+@media (max-width: 850px) {
+  .tool-editor-page .command-layout { grid-template-columns: minmax(0, 1fr); }
+}

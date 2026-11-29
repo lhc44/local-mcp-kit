@@ -16,7 +16,7 @@ function entrySearch(items, isFlow) {
   function show() {
     const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const match = items.filter(item => {
-      const text = [item.name, item.description, item.group, ...(item.tags || [])].join(" ").toLowerCase();
+      const text = [item.name, item.title, item.description, item.group, ...(item.tags || [])].join(" ").toLowerCase();
       return words.every(word => text.includes(word)) &&
         (isFlow || !type.value || item.kind === type.value) &&
         (!group.value || (item.group ? "group:" + item.group : "ungrouped") === group.value) &&
@@ -33,9 +33,10 @@ function entrySearch(items, isFlow) {
 }
 
 function entrySettings(entry, isFlow) {
-  openDialog(entry.name + " · 分组与发布", () => {
+  openDialog(entryTitle(entry) + " · 分组与发布", () => {
     const group = input(entry.group || "", "如 订单、开发工具");
     const tags = input((entry.tags || []).join(", "), "多个标签用逗号分隔");
+    const title = input(entry.title, "可填写中文名称");
     const local = input("", "", "checkbox");
     local.checked = Boolean(entry.localOnly);
     const saveDetails = input("", "", "checkbox");
@@ -45,11 +46,10 @@ function entrySettings(entry, isFlow) {
     const commit = button("保存设置", async () => {
       commit.disabled = true;
       try {
-        const updated = { ...entry, group: group.value.trim(),
+        const updated = { ...entry, title: title.value.trim(), group: group.value.trim(),
           tags: [...new Set(tags.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))],
-          localOnly: local.checked };
+          localOnly: local.checked, saveDetails: saveDetails.checked };
         if (isFlow) {
-          updated.saveDetails = saveDetails.checked;
           if (example.value.trim()) updated.example = json(example.value);
           else delete updated.example;
         }
@@ -63,9 +63,10 @@ function entrySettings(entry, isFlow) {
       }
     }, "primary");
     return node("div", "form-stack",
+      field("显示名称", title, "支持中文。调用标识仍为 " + entry.name + "。"),
       node("div", "grid-two", field("分组", group), field("标签", tags)),
       node("label", "actions", local, "仅本机使用，从 MCP 清单与调用入口隐藏"),
-      isFlow && node("label", "actions", saveDetails, "保留本工作流的参数、输出和逐步详情"),
+      node("label", "actions", saveDetails, isFlow ? "保留本工作流的参数、输出和逐步详情" : "保留本工具的运行参数和输出"),
       isFlow && field("试运行示例参数（JSON）", example, "留空则不预填。导出工作流包会携带这里填写的示例。"),
       error, node("div", "dialog-footer", button("取消", () => dialog.close()), commit));
   });
@@ -317,27 +318,93 @@ async function streamDebug(config, name, args, onStep, signal) {
 }
 
 function renderHistory() {
-  const list = node("div", "form-stack", node("p", "", "正在读取运行记录…"));
-  content.replaceChildren(heading("运行记录", "查看最近的工作流执行结果与失败步骤。", button("刷新", renderHistory)), list);
-  api("history").then(runs => {
-    if (!runs.length) {
-      list.replaceChildren(empty("◷", "还没有运行记录", "试运行或从 MCP 调用一条工作流，即可在这里查看。"));
-      return;
+  const search = input(state.historyName || "", "搜索显示名称或调用标识", "search");
+  search.setAttribute("aria-label", "搜索运行记录");
+  const kind = select([["", "全部类型"], ["tool", "工具"], ["flow", "工作流"]], state.historyName ? "tool" : "");
+  kind.setAttribute("aria-label", "记录类型");
+  const status = select([["", "全部状态"], ["success", "成功"], ["failed", "失败"], ["cancelled", "已取消"]], "");
+  status.setAttribute("aria-label", "运行状态");
+  const count = node("small", "subtle");
+  count.setAttribute("role", "status");
+  const list = node("div", "form-stack");
+  let runs = [];
+  let request = 0;
+
+  const draw = () => {
+    const query = search.value.trim().toLowerCase();
+    const filtered = runs.filter(run =>
+      [run.name, run.title].join(" ").toLowerCase().includes(query) &&
+      (!kind.value || (run.kind || "flow") === kind.value) &&
+      (!status.value || run.status === status.value));
+    count.textContent = filtered.length + " 条记录";
+    list.replaceChildren(...(filtered.length ? filtered.map(run => {
+      const details = [
+        new Date(run.at).toLocaleString(),
+        { workbench: "工作台", cli: "命令行", mcp: "MCP" }[run.source] || run.source,
+        Number.isFinite(run.elapsedMs) ? run.elapsedMs + " ms" : "",
+        Number.isInteger(run.exitCode) ? "退出码 " + run.exitCode : "",
+        run.failedStep && "失败步骤 " + run.failedStep,
+      ].filter(Boolean);
+      const title = entryTitle(run);
+      return node("section", "panel panel-pad context-row",
+        node("div", "", node("h2", "", title),
+          node("p", "caption", [(run.kind || "flow") === "tool" ? "工具" : "工作流",
+            title !== run.name && run.name, ...details].filter(Boolean).join(" · "))),
+        node("div", "actions", node("span", run.status === "success" ? "notice" : "error", runStatus[run.status] || run.status),
+          button("详情", () => runDetails(run), "small")));
+    }) : [empty("◷", runs.length ? "没有匹配的记录" : "还没有运行记录", runs.length
+      ? "可修改搜索条件，或切换类型和状态。"
+      : "试运行工具或工作流后，就可以在这里查看。")]));
+  };
+
+  async function refresh() {
+    const pending = ++request;
+    list.replaceChildren(node("p", "", "正在读取运行记录…"));
+    try {
+      const data = await api("history");
+      if (request !== pending) return;
+      runs = data;
+      draw();
+    } catch (err) {
+      if (request === pending) list.replaceChildren(node("p", "error", localError(err)));
     }
-    list.replaceChildren(...runs.map(run => node("section", "panel panel-pad context-row",
-      node("div", "", node("h2", "", run.name), node("p", "", new Date(run.at).toLocaleString() +
-        " · " + run.source + " · " + run.elapsedMs + " ms" + (run.failedStep ? " · " + run.failedStep : ""))),
-      node("div", "actions", node("span", run.status === "success" ? "notice" : "error", runStatus[run.status] || run.status),
-        button("详情", () => runDetails(run), "small")))));
-  }).catch(err => list.replaceChildren(node("p", "error", localError(err))));
+  }
+
+  search.addEventListener("input", draw);
+  kind.addEventListener("change", draw);
+  status.addEventListener("change", draw);
+  content.replaceChildren(heading("运行记录", "", button("刷新", refresh)),
+    node("div", "toolbar history-filter", search, kind, status, count), list);
+  void refresh();
 }
 
 function runDetails(run) {
-  openDialog("运行详情 · " + run.name, () => node("div", "form-stack",
-    node("p", "", "配置版本 " + run.revision),
+  const kind = (run.kind || "flow") === "tool" ? "tools" : "flows";
+  const entry = state.config[kind].find(item => item.name === run.name);
+  let argumentsForRun;
+  if (run.arguments) {
+    try {
+      const data = json(run.arguments);
+      if (data && typeof data === "object" && !Array.isArray(data)) argumentsForRun = data;
+      else if (data === null) argumentsForRun = {};
+    } catch {
+      // Older builds may have stored clipped JSON for display only.
+    }
+  }
+  const canReplay = entry && (argumentsForRun || !Object.keys(entry.inputs || {}).length);
+  const message = run.revision === state.revision
+    ? "已带入历史参数，请检查后再执行。"
+    : "配置已更新，将使用当前工具或工作流定义。请检查历史参数后再执行。";
+  openDialog("运行详情 · " + entryTitle(run), () => node("div", "form-stack",
+    run.revision && node("p", "caption", "配置版本 " + run.revision.slice(0, 12)),
     run.arguments && node("pre", "", "参数\n" + run.arguments),
     run.output && node("pre", "", "结果\n" + run.output),
     run.errorOutput && node("pre", "", run.errorOutput),
     ...(run.trace || []).map(step => traceStep(step)),
-    !run.arguments && node("p", "subtle", "此记录只保留运行摘要。可在工作流「分组与发布」中开启详情留存。")));
+    run.argumentsOmitted && node("p", "notice", "参数超过留存上限，本条记录无法回填这些参数。"),
+    !run.savedDetails && !run.arguments && node("p", "subtle", "此记录只保留运行摘要。可在「分组与发布」中开启详情留存。"),
+    node("div", "dialog-footer", button("关闭详情", () => dialog.close()),
+      canReplay && button("带入试运行", () => tryRun(state.config, entry, null, null, {
+        arguments: argumentsForRun || {}, notice: message,
+      }), "primary"))));
 }
