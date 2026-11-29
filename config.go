@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -30,12 +31,17 @@ type Parameter struct {
 }
 
 type EntryOptions struct {
-	Group     string   `json:"group,omitempty"`
-	Tags      []string `json:"tags,omitempty"`
-	LocalOnly bool     `json:"localOnly,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	SaveDetails bool     `json:"saveDetails,omitempty"`
+	Group       string   `json:"group,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	LocalOnly   bool     `json:"localOnly,omitempty"`
 }
 
 func (entry EntryOptions) validate() error {
+	if utf8.RuneCountInString(entry.Title) > 80 || strings.ContainsAny(entry.Title, "\r\n\x00") {
+		return errors.New("display title must be a single line of at most 80 characters")
+	}
 	if len(entry.Group) > 128 || len(entry.Tags) > 12 {
 		return errors.New("a group is limited to 128 bytes and an entry to 12 tags")
 	}
@@ -72,7 +78,6 @@ type Tool struct {
 
 type Flow struct {
 	EntryOptions
-	SaveDetails bool                       `json:"saveDetails,omitempty"`
 	Example     map[string]json.RawMessage `json:"example,omitempty"`
 	Name        string                     `json:"name"`
 	Description string                     `json:"description"`
@@ -300,7 +305,7 @@ func (tool Tool) validate() error {
 	if err := validateTimeout(tool.Timeout); err != nil {
 		return err
 	}
-	if !slices.Contains([]string{"", "utf-8", "gbk", "gb18030"}, tool.Encoding) {
+	if !validOutputEncoding(tool.Encoding) {
 		return fmt.Errorf("unsupported output encoding %q", tool.Encoding)
 	}
 	for _, template := range append(slices.Clone(tool.Args), tool.Stdin) {

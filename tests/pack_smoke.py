@@ -114,12 +114,14 @@ with tempfile.TemporaryDirectory(prefix="mcp-pack-") as tmp:
     fixture = source.parent / "fixture.txt"
     fixture.write_text("pack fixture", encoding="utf-8")
     runtime = "python.exe" if os.name == "nt" else "python3"
-    cli(source, "add", "pack_script", "--kind", "python", "--runtime", runtime, "--description", "Fixture script", "--", str(script))
+    cli(source, "add", "pack_script", "--kind", "python", "--runtime", runtime, "--description", "Fixture script", "--title", "中文脚本", "--save-details", "--", str(script))
     flow = source.parent / "flow.json"
     flow.write_text(json.dumps({"name":"file_flow","description":"Portable files","steps":[{"id":"read","tool":"pack_script"}]}), encoding="utf-8")
     cli(source, "flow", "add", str(flow))
     file_pack = cli(source, "pack", "export", "file_flow", str(fixture))
     assert len(json.loads(file_pack)["files"]) == 2
+    packed_tool = json.loads(file_pack)["catalog"]["tools"][0]
+    assert packed_tool["title"] == "中文脚本" and "saveDetails" not in packed_tool
     cli(target, "pack", "import", "-", data=file_pack)
     copied = base / "copied"
     cli(target, "workspace", "create", str(copied))

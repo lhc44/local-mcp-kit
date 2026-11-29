@@ -9,6 +9,10 @@ const commandModes = [
   ["jar", "可执行 Java JAR"],
 ];
 const shellModes = ["cmd", "powershell", "pwsh"];
+const outputEncodings = [
+  ["", "自动识别（默认）"], ["utf-8", "UTF-8"], ["gbk", "GBK"], ["gb18030", "GB18030"],
+  ["utf-16le", "UTF-16 LE"], ["utf-16be", "UTF-16 BE"],
+];
 
 async function copyCommandText(text, label) {
   try {
@@ -137,7 +141,7 @@ function commandPreviewPane() {
 }
 
 const agentToolExample = {
-  name: "git_status", description: "查看指定本地 Git 仓库的工作区状态",
+  name: "git_status", title: "查看 Git 工作区状态", description: "查看指定本地 Git 仓库的工作区状态",
   kind: "cli", target: "git", localOnly: true,
   inputs: { folder: { type: "string", description: "本地仓库目录的完整路径" } },
   args: ["-C", "{{input.folder}}", "status", "--short"], timeoutSeconds: 15,
@@ -149,7 +153,7 @@ ${JSON.stringify(agentToolExample, null, 2)}
 - 必填 name、description、kind。有可执行程序或脚本时填写 target。name 以小写英文字母开头，只含小写字母、数字、下划线或连字符。
 - kind 可选 cli、python、jar。args 为字符串数组，每个元素是一个独立的参数。输入类型可选 string、integer、number、boolean，用 {{input.参数名}} 引用 inputs 中声明的值。每个声明的参数均为必填。
 - 优先使用可执行程序及独立参数。Shell 内置命令或管道可用 kind: "cli"、shell: "cmd"、"powershell" 或 "pwsh"，将固定文本填入 command，省略 args。CMD 仅支持单行。输入值可通过 stdin 模板交给能读取标准输入的程序。
-- 可选字段 runtime（Python 或 Java 解释器）、cwd、stdin、timeoutSeconds、encoding、group、tags、localOnly。请保持 localOnly: true，并在 description 说明工具用途。使用可查找的程序名称或我提供的路径。不要填入敏感凭据。
+- 可选字段 title（可写中文的显示名称）、runtime（Python 或 Java 解释器）、cwd、stdin、timeoutSeconds、encoding、group、tags、localOnly。请保持 localOnly: true，并在 description 说明工具用途。使用可查找的程序名称或我提供的路径。不要填入敏感凭据。
 需求：在这里写我想创建什么工具。`;
 
 function importAgentTool() {
@@ -215,7 +219,7 @@ function openWorkbenchSettings() {
     if (!modal.open || !done.isConnected) return;
     const close = select([["ask", "每次询问"], ["tray", "最小化到托盘"], ["exit", "直接退出"]], settings.closeAction);
     const mode = select(commandModes, settings.defaultMode);
-    const encoding = select([["", "UTF-8"], ["gbk", "GBK"], ["gb18030", "GB18030"]], settings.encoding);
+    const encoding = select(outputEncodings, settings.encoding);
     const error = errorBox();
     const saveSettings = button("保存设置", async () => {
       saveSettings.disabled = true;

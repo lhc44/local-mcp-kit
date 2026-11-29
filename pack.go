@@ -96,6 +96,7 @@ func buildPack(cfg Config, path, name string, extra map[string][]byte) (Workflow
 			continue
 		}
 		tool := catalog.tools[step.Tool]
+		tool.SaveDetails = false
 		names[tool.Name] = true
 		for _, ref := range tool.Resources {
 			resources[ref] = true
@@ -267,8 +268,6 @@ func projectPack(pack WorkflowPack, cfg Config, path string, binding PackBinding
 	}
 	payload := pack.Catalog
 	flow := payload.Flows[0]
-	flow.SaveDetails = false
-	payload.Flows = []Flow{flow}
 	payload.Tools = slices.Clone(payload.Tools)
 	plan := PackPlan{Flow: flow.Name, Description: flow.Description, Example: flow.Example, Connections: slots}
 	for _, step := range flow.Steps {
@@ -285,8 +284,12 @@ func projectPack(pack WorkflowPack, cfg Config, path string, binding PackBinding
 		return field
 	}
 	current := newCatalog(cfg, path)
+	flow.SaveDetails = current.flows[flow.Name].SaveDetails
+	payload.Flows = []Flow{flow}
 	for i := range payload.Tools {
 		tool := &payload.Tools[i]
+		// Recording settings belong to the receiving workspace.
+		tool.SaveDetails = current.tools[tool.Name].SaveDetails
 		preset := binding.Tools[tool.Name]
 		if preset.Target != nil {
 			tool.Target = *preset.Target

@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 const maxOutput = 64 << 10
@@ -52,17 +50,6 @@ func (out *limitedOutput) Write(p []byte) (int, error) {
 	}
 	_, _ = out.data.Write(p)
 	return count, nil
-}
-
-func (out *limitedOutput) text(encoding string) string {
-	data := out.data.Bytes()
-	switch encoding {
-	case "gbk":
-		data, _ = simplifiedchinese.GBK.NewDecoder().Bytes(data)
-	case "gb18030":
-		data, _ = simplifiedchinese.GB18030.NewDecoder().Bytes(data)
-	}
-	return strings.ToValidUTF8(string(data), "\uFFFD")
 }
 
 func parameterText(raw json.RawMessage, kind string) (string, error) {
@@ -227,7 +214,7 @@ func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawM
 	defer cancel()
 	cmd := exec.CommandContext(ctx, plan.Executable, plan.Arguments...)
 	configureProcess(cmd)
-	configureCommandLine(cmd, plan)
+	configureCommandLine(cmd, plan, tool.Encoding)
 	cmd.Dir = plan.Cwd
 	cmd.WaitDelay = time.Second
 	if tool.Kind == "python" {
@@ -239,7 +226,8 @@ func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawM
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	result := Result{
-		Stdout: stdout.text(tool.Encoding), Stderr: stderr.text(tool.Encoding),
+		Stdout:   decodeOutput(stdout.data.Bytes(), tool.Encoding, tool.Shell),
+		Stderr:   decodeOutput(stderr.data.Bytes(), tool.Encoding, tool.Shell),
 		ExitCode: -1, Truncated: stdout.truncated || stderr.truncated,
 		stdoutTruncated: stdout.truncated, stderrTruncated: stderr.truncated,
 	}
@@ -438,20 +426,23 @@ func newCatalog(config Config, path string) Catalog {
 
 func (c Catalog) call(ctx context.Context, name string, args map[string]json.RawMessage) Result {
 	started := time.Now()
+	options, _ := ctx.Value(runOptionsKey{}).(runOptions)
+	source := options.source
+	if source == "" {
+		source = "cli"
+	}
+	record := RunRecord{Name: name, At: started.UTC(), Source: source, Revision: catalogRevision(c.config)}
 	var result Result
+	var details bool
 	if tool, ok := c.tools[name]; ok {
+		record.Kind, record.Title, details = "tool", tool.Title, tool.SaveDetails
 		result = c.runTool(ctx, tool, args)
 	} else if flow, ok := c.flows[name]; ok {
-		options, _ := ctx.Value(runOptionsKey{}).(runOptions)
-		source := options.source
-		if source == "" {
-			source = "cli"
-		}
-		record := RunRecord{Name: name, At: started.UTC(), Source: source, Revision: catalogRevision(c.config)}
+		record.Kind, record.Title, details = "flow", flow.Title, flow.SaveDetails
 		var observe func(StepTrace)
-		if flow.SaveDetails || options.debug {
+		if details || options.debug {
 			observe = func(step StepTrace) {
-				if flow.SaveDetails {
+				if details {
 					record.Trace = append(record.Trace, step)
 				}
 				if options.observe != nil {
@@ -460,22 +451,12 @@ func (c Catalog) call(ctx context.Context, name string, args map[string]json.Raw
 			}
 		}
 		result = flow.run(ctx, c, args, observe)
-		record.ElapsedMS, record.Status, record.Failed = time.Since(started).Milliseconds(), "success", result.Failed
-		if result.Error != "" {
-			record.Status = "failed"
-		}
-		if ctx.Err() != nil && result.Error != "" {
-			record.Status = "cancelled"
-		}
-		if flow.SaveDetails {
-			record.Arguments, record.Output = traceJSON(args), clipTrace(result.Stdout)
-			record.ErrorOutput = clipTrace(strings.TrimSpace(result.Error + "\n" + result.Stderr))
-		}
-		if err := recordRun(c.path, record); err != nil {
-			fmt.Fprintf(os.Stderr, "Local MCP Kit: cannot record workflow history: %v\n", err)
-		}
 	} else {
 		return failure(fmt.Errorf("unknown tool %q", name))
+	}
+	record.finish(ctx, started, result, details, args)
+	if err := recordRun(c.path, record); err != nil {
+		fmt.Fprintf(os.Stderr, "Local MCP Kit: cannot record history: %v\n", err)
 	}
 	// Dashboard, CLI, and MCP can be separate processes. Statistics share a
 	// locked file and never hold the lock while running the user's program.

@@ -289,13 +289,15 @@ func addTool(path string, args []string, out, stderr io.Writer) error {
 		options.PrintDefaults()
 	}
 	tool := Tool{Inputs: make(map[string]Parameter)}
+	options.StringVar(&tool.Title, "title", "", "optional display name, including Unicode")
 	options.StringVar(&tool.Description, "description", "", "tool description shown to the model (required)")
 	options.StringVar(&tool.Kind, "kind", "cli", "cli, python, or jar")
 	options.StringVar(&tool.Runtime, "runtime", "", "Python or Java runtime executable")
 	options.StringVar(&tool.Cwd, "cwd", "", "working directory (default: catalog directory)")
 	options.StringVar(&tool.Stdin, "stdin", "", "UTF-8 stdin template")
-	options.StringVar(&tool.Encoding, "encoding", "utf-8", "stdout/stderr: utf-8, gbk, or gb18030")
+	options.StringVar(&tool.Encoding, "encoding", "", "stdout/stderr: automatic, utf-8, gbk, gb18030, utf-16le, or utf-16be")
 	options.IntVar(&tool.Timeout, "timeout", 30, "timeout in seconds (1–600)")
+	options.BoolVar(&tool.SaveDetails, "save-details", false, "save run arguments and output in local history")
 	replace := options.Bool("replace", false, "replace this tool if it already exists")
 	options.Func("param", "required input NAME:TYPE[:DESCRIPTION] (repeatable)", func(raw string) error {
 		parts := strings.SplitN(raw, ":", 3)

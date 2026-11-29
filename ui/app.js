@@ -23,7 +23,7 @@ try {
 } catch {
   // The current navigation can still use the key from its URL fragment.
 }
-const state = { page: "tools", config: null, revision: "", path: "", editor: null, rawDirty: false };
+const state = { page: "tools", config: null, revision: "", path: "", editor: null, toolEditor: null, rawDirty: false };
 let toastTimer;
 let fieldSequence = 0;
 
@@ -222,16 +222,23 @@ function confirmAction(title, message, accept, destructive = true) {
   });
 }
 
+function entryTitle(entry) {
+  return entry.title?.trim() || entry.name;
+}
+
 function allowNavigation() {
-  return state.rawDirty || state.editor?.dirty
+  if (state.toolEditor?.saving) return Promise.resolve(false);
+  return state.rawDirty || state.editor?.dirty || state.toolEditor?.dirty
     ? confirmAction("舍弃未保存的更改？", "离开后，这次编辑的内容将丢失。", "舍弃并离开")
     : Promise.resolve(true);
 }
 
-async function page(pageName) {
+async function page(pageName, historyName = "") {
   if (!(await allowNavigation())) return;
   state.page = pageName;
+  state.historyName = historyName;
   state.editor = null;
+  state.toolEditor = null;
   state.rawDirty = false;
   content.scrollTop = 0;
   render();
@@ -251,12 +258,16 @@ document.querySelector(".guide-link").addEventListener("click", async event => {
 document.querySelector("#settings-button").addEventListener("click", openWorkbenchSettings);
 
 function render() {
-  content.dataset.view = state.editor ? "editor" : state.page;
-  document.querySelector("#breadcrumb").textContent = "工作台 / " + titles[state.page];
+  content.dataset.view = state.toolEditor ? "tool-editor" : state.editor ? "editor" : state.page;
+  document.querySelector("#breadcrumb").textContent = "工作台 / " + titles[state.page] + (state.toolEditor ? " / 编辑工具" : "");
   document.querySelectorAll("nav [data-page]").forEach(el => {
     if (el.dataset.page === state.page) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
   });
+  if (state.toolEditor) {
+    if (content.firstChild !== state.toolEditor.view) content.replaceChildren(state.toolEditor.view);
+    return;
+  }
   switch (state.page) {
     case "tools": renderTools(); break;
     case "connections": renderConnections(); break;
@@ -294,12 +305,15 @@ function toolCard(entry, isFlow = false) {
     (entry.resources || []).length,
   ].map((value, i) => !i ? value : value ? value + (i === 1 ? " 个模板" : " 个资源") : "").filter(Boolean).join(" · ");
   return node("article", "panel tool-card",
-    node("div", "tool-identity", node("h2", "", entry.name), node("span", "tag " + type, kindNames[type])),
+    node("div", "tool-identity", node("h2", "", entryTitle(entry)),
+      entry.title && entry.title !== entry.name && node("code", "caption", entry.name),
+      node("span", "tag " + type, kindNames[type])),
     node("div", "tool-details", node("p", "", entry.description), node("small", "caption",
       [details, entry.group, ...(entry.tags || []), entry.localOnly ? "仅本机" : "已发布"].filter(Boolean).join(" · "))),
     node("div", "actions",
       button(isFlow ? "打开编排" : "编辑", () => isFlow ? editFlow(entry) : entry.kind === "mysql" ? editQuery(entry) : editTool(entry), "small"),
       button("试运行", () => tryRun(state.config, entry), "small"),
+      !isFlow && button("运行记录", () => page("history", entry.name), "small", entryTitle(entry) + "的运行记录"),
       button("模板与资源", () => editEntryContext(keyForEntry(isFlow), entry.name), "small"),
       button("分组与发布", () => entrySettings(entry, isFlow), "small"),
       isFlow && button("导出包", () => exportWorkflowPack(entry), "small"),
@@ -398,18 +412,36 @@ function withEntry(key, entry, previous) {
   const list = config[key];
   const position = list.findIndex(item => item.name === previous);
   if (position >= 0) {
-    const { resources, group, tags, localOnly } = list[position];
-    list[position] = { resources, group, tags, localOnly, ...entry };
+    const { resources, group, tags, localOnly, title, saveDetails } = list[position];
+    list[position] = { resources, group, tags, localOnly, title, saveDetails, ...entry };
   }
   else list.push(entry);
   return config;
 }
 
+function openToolEditor(build, dirty = false) {
+  const back = state.toolEditor?.back || (state.page === "connections" ? "connections" : "tools");
+  if (dialog.open) dialog.close();
+  state.page = "tools";
+  state.toolEditor = { dirty, back, saving: false };
+  state.toolEditor.view = build(state.toolEditor);
+  render();
+  state.toolEditor.view.querySelector("h1").focus();
+}
+
+function toolEditorLayout(title, editor, body, footer) {
+  const header = heading(title, "", button("返回", () => page(editor.back), "small"));
+  header.querySelector("h1").tabIndex = -1;
+  return node("section", "tool-editor-page", header, node("div", "tool-editor-scroll", body),
+    node("div", "tool-editor-footer", ...footer));
+}
+
 function editTool(original, preset) {
-  openDialog(original ? "编辑本地命令" : "添加本地命令", () => {
+  openToolEditor(editor => {
     const source = original || preset || {};
     const name = input(source.name, "如 normalize_text");
     name.readOnly = Boolean(original);
+    const displayName = input(source.title, "如 整理发票文件");
     const description = input(source.description, "如 整理文本中的空白");
     const type = select(commandModes, source.shell || source.kind || state.preferences?.defaultMode || "cli");
     const target = input(source.target);
@@ -478,14 +510,15 @@ function editTool(original, preset) {
     const cwd = input(source.cwd, "默认使用配置文件所在目录");
     const stdin = textarea(source.stdin || "", "{{input.text}}");
     const timeout = input(source.timeoutSeconds || "", "默认 30", "number");
-    const encoding = select([["", "UTF-8（默认）"], ["gbk", "GBK"], ["gb18030", "GB18030"]], source.encoding === "utf-8" ? "" : source.encoding ?? (original || preset ? "" : state.preferences?.encoding || ""));
-    const parameters = parameterEditor(source.inputs, { changed: () => refresh() });
+    const encoding = select(outputEncodings, source.encoding ?? (original || preset ? "" : state.preferences?.encoding || ""));
+    const parameters = parameterEditor(source.inputs, { changed: () => mark() });
     const advanced = node("details", "", node("summary", "", "高级选项"),
       node("div", "form-stack",
         runtimeField,
         field("工作目录", cwd),
         field("标准输入模板 stdin", stdin, "适用于从标准输入读取文本或数据的程序。"),
-        node("div", "grid-two", field("超时秒数", timeout), field("输出编码", encoding)),
+        node("div", "grid-two", field("超时秒数", timeout),
+          field("输出编码", encoding, "旧程序输出乱码时，可指定 GBK、GB18030 或 UTF-16。")),
         exactToggle,
         exactField));
     advanced.open = hasMultiline;
@@ -500,6 +533,7 @@ function editTool(original, preset) {
       if (!Array.isArray(argumentList) || argumentList.some(value => typeof value !== "string")) throw new Error("命令行参数需为字符串数组。");
       const tool = { name: requireIdentity ? toolName : "command_preview",
         description: requireIdentity ? description.value.trim() : "命令预览",
+        title: displayName.value.trim(),
         kind: shell ? "cli" : type.value,
         target: target.value.trim(), args: argumentList, inputs: parameters.read() };
       if (shell) Object.assign(tool, { shell: type.value, command: command.value });
@@ -520,32 +554,48 @@ function editTool(original, preset) {
     const preview = commandPreviewPane();
     const refresh = () => preview.queue(() => build(false));
     const check = button("检查启动配置", () => preview.queue(() => build(false), undefined, true));
+    const trial = button("试运行", () => {
+      if (!checkRequired(form)) return;
+      showError(error);
+      try {
+        const tool = build();
+        const config = withEntry("tools", tool, original?.name);
+        tryRun(config, tool, null, null, { draft: true });
+      } catch (err) {
+        showError(error, localError(err));
+      }
+    });
     const submit = button("保存工具", async () => {
       if (!checkRequired(form)) return;
-      submit.disabled = true;
+      editor.saving = submit.disabled = trial.disabled = form.inert = true;
       showError(error);
       try {
         await save(withEntry("tools", build(), original?.name));
-        dialog.close();
-        render();
+        editor.dirty = editor.saving = false;
+        await page(editor.back);
       } catch (err) {
         showError(error, localError(err));
       } finally {
-        submit.disabled = false;
+        editor.saving = submit.disabled = trial.disabled = form.inert = false;
       }
     }, "primary");
-    const form = node("div", "form-stack",
-      node("div", "grid-two", field("工具名称", name, "", true), field("启动方式", type, "", true)),
-      field("工具说明", description, "", true), targetField, commandField, argField,
+    const form = node("div", "form-stack panel panel-pad",
+      node("div", "grid-two", field("工具标识", name, "供 MCP 调用，例如 normalize_text。", true),
+        field("显示名称", displayName, "支持中文，留空时显示工具标识。")),
+      field("工具说明", description, "", true), field("启动方式", type, "", true), targetField, commandField, argField,
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
-      advanced, error,
+      advanced,
       preset?.localOnly && node("p", "caption", "此草稿保存后仅本机可用，可在分组与发布中修改。"));
-    form.addEventListener("input", refresh);
-    form.addEventListener("change", refresh);
+    function mark() {
+      editor.dirty = true;
+      refresh();
+    }
+    form.addEventListener("input", mark);
+    form.addEventListener("change", mark);
     refresh();
-    return node("div", "command-layout", form, preview.element,
-      node("div", "dialog-footer", button("取消", () => dialog.close()), check, submit));
-  }, true);
+    return toolEditorLayout(original ? "编辑本地命令" : "添加本地命令", editor,
+      node("div", "command-layout", form, preview.element), [error, check, trial, submit]);
+  }, Boolean(preset));
 }
 
 function localError(error) {
@@ -608,11 +658,13 @@ function showRunResult(element, data, name) {
     result.truncated && node("p", "notice", "输出已截断。")));
 }
 
-function tryRun(config, entry, locate, onTrace) {
+function tryRun(config, entry, locate, onTrace, options = {}) {
   const isFlow = Array.isArray(entry.steps);
-  openDialog("试运行 " + entry.name, () => {
+  openDialog("试运行 " + entryTitle(entry), () => {
     const controls = Object.entries(entry.inputs || {}).map(([name, param]) => {
-      const value = entry.example?.[name] ?? (entry.name === "text_pipeline" && name === "text" ? "你好   local MCP" : undefined);
+      const saved = options.arguments;
+      const value = saved ? (Object.hasOwn(saved, name) ? saved[name] : undefined)
+        : entry.example?.[name] ?? (entry.name === "text_pipeline" && name === "text" ? "你好   local MCP" : undefined);
       const control = param.type === "string" && (typeof value === "string" && value.includes("\n")) ? textarea(value, "", 5) : valueControl(param.type, value);
       return [name, param, control];
     });
@@ -645,6 +697,8 @@ function tryRun(config, entry, locate, onTrace) {
     const sideBySide = preview && (controls.length > 0 || override);
     const inputPane = node("section", sideBySide ? "command-layout" : "form-stack",
       node("div", "form-stack", file && field("从 CSV 文件读取对账单", file),
+        options.notice && node("p", "notice", options.notice),
+        options.draft && node("p", "caption", "正在试运行未保存的草稿。"),
         ...controls.map(([name, param, control]) => field(name, control,
           [param.description, param.type === "string" && "留空时传入空字符串。"].filter(Boolean).join(" "), true)),
         override && field("本次运行的最终命令", override, "可临时修改，修改只用于这次试运行。", true),
@@ -1212,7 +1266,7 @@ function renderFlowEditor() {
       editor.before = flow.name;
       editor.dirty = false;
       name.readOnly = true;
-      editorHeading.querySelector("h1").textContent = flow.name;
+      editorHeading.querySelector("h1").textContent = entryTitle(flow);
     } catch (err) {
       showError(errors, localError(err));
     } finally {
@@ -1235,7 +1289,7 @@ function renderFlowEditor() {
   const viewControls = node("div", "view-controls", blocksMode, canvasMode);
   viewControls.setAttribute("aria-label", "编排视图");
   viewControls.setAttribute("role", "group");
-  const editorHeading = heading(editor.before || "新建工作流", "",
+  const editorHeading = heading(editor.before ? entryTitle(flow) : "新建工作流", "",
     button("返回列表", () => page("flows")), run, saveFlow);
   content.replaceChildren(editorHeading, metadata, errors,
     node("div", "editor-split", palette, node("section", "panel flow-desk",
@@ -1827,13 +1881,13 @@ function openPalette() {
     let filtered = [];
     const draw = () => {
       const query = search.value.toLowerCase().trim().replace(/^\//, "");
-      filtered = tools.filter(([tool]) => (tool.name + " " + tool.description).toLowerCase().includes(query));
+      filtered = tools.filter(([tool]) => [tool.name, tool.title, tool.description].join(" ").toLowerCase().includes(query));
       matches.replaceChildren(...(filtered.length ? filtered.map(([tool, label]) =>
-        button("/" + tool.name + " · " + label, () => tryRun(state.config, tool))) : [node("p", "", "没有匹配的命令。")]));
+        button((tool.title ? entryTitle(tool) + " · " : "") + "/" + tool.name + " · " + label, () => tryRun(state.config, tool))) : [node("p", "", "没有匹配的命令。")]));
     };
     search.addEventListener("input", draw);
     search.addEventListener("keydown", ev => {
-      if (ev.key === "Enter" && filtered.length === 1) {
+      if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229 && filtered.length === 1) {
         ev.preventDefault();
         tryRun(state.config, filtered[0][0]);
       }
@@ -1846,7 +1900,7 @@ function openPalette() {
 
 document.querySelector("#command-palette").addEventListener("click", openPalette);
 document.addEventListener("keydown", ev => {
-  if (ev.key === "/" && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !dialog.open && !confirmation.open &&
+  if (ev.key === "/" && !ev.isComposing && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !dialog.open && !confirmation.open &&
       !ev.target.closest("input, textarea, select, [contenteditable]")) {
     ev.preventDefault();
     openPalette();
@@ -1972,48 +2026,61 @@ function editQuery(original, connectionName, preset) {
     editMySQLConnection(null, name => editQuery(null, name, preset));
     return;
   }
-  openDialog(original ? "编辑 MySQL 查询" : "添加 MySQL 查询", () => {
+  openToolEditor(editor => {
     const name = input(original?.name || preset?.name, "如 query_order");
     name.readOnly = Boolean(original);
+    const displayName = input(original?.title || preset?.title, "如 按订单查金额");
     const description = input(original?.description || preset?.description, "如 按订单号查金额");
     const connection = select(connections.map(c => [c.name, c.name]), original?.connection || connectionName || connections[0].name);
     const sql = textarea(original?.sql || preset?.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
     sql.spellcheck = false;
     const order = input((original?.bind || []).join(", "), "如 order_id, status");
-    const parameters = parameterEditor(original?.inputs);
+    const parameters = parameterEditor(original?.inputs, { changed: () => { editor.dirty = true; } });
     const timeout = input(original?.timeoutSeconds || "", "默认 20", "number");
     const error = errorBox();
     const build = () => {
       const toolName = name.value.trim();
       checkIdentity(toolName, description.value);
-      const query = { name: toolName, kind: "mysql", description: description.value.trim(), connection: connection.value,
+      const query = { name: toolName, title: displayName.value.trim(), kind: "mysql", description: description.value.trim(), connection: connection.value,
         sql: sql.value, inputs: parameters.read(), bind: order.value.split(",").map(v => v.trim()).filter(Boolean) };
       if (timeout.value) query.timeoutSeconds = Number(timeout.value);
       return [query, withEntry("tools", query, original?.name)];
     };
-    const commit = button("保存查询", async () => {
-      if (!checkRequired(dialogContent)) return;
+    const trial = button("试运行", () => {
+      if (!checkRequired(form)) return;
       showError(error);
-      commit.disabled = true;
+      try {
+        const [query, config] = build();
+        tryRun(config, query, null, null, { draft: true });
+      } catch (err) {
+        showError(error, localError(err));
+      }
+    });
+    const commit = button("保存查询", async () => {
+      if (!checkRequired(form)) return;
+      showError(error);
+      editor.saving = commit.disabled = trial.disabled = form.inert = true;
       try {
         await save(build()[1]);
-        dialog.close();
-        render();
+        editor.dirty = editor.saving = false;
+        await page(editor.back);
       } catch (err) {
         showError(error, localError(err));
       } finally {
-        commit.disabled = false;
+        editor.saving = commit.disabled = trial.disabled = form.inert = false;
       }
     }, "primary");
-    return node("div", "form-stack",
-      node("div", "grid-two", field("工具名称", name, "", true), field("连接", connection, "", true)),
+    const form = node("section", "panel panel-pad form-stack query-tool-form",
+      node("div", "grid-three", field("工具标识", name, "供 MCP 调用。", true),
+        field("显示名称", displayName, "支持中文。"), field("连接", connection, "", true)),
       field("工具说明", description, "", true),
       field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       field("SQL 参数顺序", order, "按问号出现顺序填写参数名，用逗号分隔。没有问号时留空。"),
-      node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout))),
-      error, node("div", "dialog-footer", button("取消", () => dialog.close()), commit));
-  });
+      node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout))));
+    for (const event of ["input", "change"]) form.addEventListener(event, () => { editor.dirty = true; });
+    return toolEditorLayout(original ? "编辑 MySQL 查询" : "添加 MySQL 查询", editor, form, [error, trial, commit]);
+  }, Boolean(preset));
 }
 
 function stepReferences(step) {

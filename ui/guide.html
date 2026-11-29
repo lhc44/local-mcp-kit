@@ -22,7 +22,7 @@
       <p>双击 Windows EXE 打开桌面工作台。关窗口可选择最小化到托盘或直接退出。托盘右键的「设置」可修改关闭行为和新工具的默认选项。桌面页面加载失败时，可点窗口上的「用浏览器打开」。</p>
       <ol>
         <li>在工作台打开 <strong>工具库 → 添加本地命令</strong>。</li>
-        <li>工具名称填 <code>who_am_i</code>，说明填「显示当前 Windows 用户」，类型选「直接运行 EXE / CLI」。</li>
+        <li>工具标识填 <code>who_am_i</code>，显示名称可填「查看当前用户」，说明填「显示当前 Windows 用户」，类型选「直接运行 EXE / CLI」。</li>
         <li>可执行程序填 <code>whoami.exe</code>，命令行参数和 MCP 入参留空。</li>
         <li>点 <strong>检查启动配置</strong>，可以看到找到的程序、参数和工作目录。保存后点 <strong>试运行 → 执行</strong>，查看退出码和用户名。</li>
       </ol>
@@ -79,7 +79,7 @@ json
         <li>打开「可视化编排 → 工作流包」，导入离线订单对账示例。点「试运行 → 执行」可直接看报告，也可以上传自己的 UTF-8 CSV。</li>
         <li>在试运行里展开每块积木查看输入、输出和失败原因，可以点「定位积木」返回编辑器修改。</li>
         <li>在工作流列表点「导出包」。导入其他人的包时可以先看会使用的命令、附带文件和依赖，再确认导入。MySQL 版需选择本机连接。</li>
-        <li>在「分组与发布」编辑标签、隐藏 MCP 入口，或按需开启参数与输出留存。「运行记录」可查看历史运行摘要。</li>
+        <li>在「分组与发布」编辑标签、隐藏 MCP 入口，或按需开启参数与输出留存。「运行记录」可按名称、类型和结果搜索工具与工作流历史。开启详情留存后，可把历史参数带入试运行。</li>
       </ol>
     </section>
     <section class="panel panel-pad form-stack" id="mysql">
@@ -129,7 +129,7 @@ json
       <h2>常见问题</h2>
       <dl class="guide-list">
         <dt>PowerShell 能找到程序，客户端却找不到</dt><dd>它们可能使用不同的 PATH。用完整路径最明确。可以用以下命令定位，然后把返回的路径填入表单。修改系统 PATH 后，可重启工作台和客户端。</dd>
-        <dt>退出码非零或输出乱码</dt><dd>试运行中查看标准错误和退出码，再在 PowerShell 用相同程序、工作目录和参数验证。若工具输出 GBK 或 GB18030，可在高级选项指定编码。</dd>
+        <dt>退出码非零或输出乱码</dt><dd>试运行中查看标准错误和退出码，再在 PowerShell 用相同程序、工作目录和参数验证。新工具默认自动识别编码。旧工具仍乱码时，可在编辑页的高级选项切换为自动识别，或指定 GBK、GB18030 或 UTF-16。</dd>
       </dl>
       <pre>Get-Command git.exe -CommandType Application | Select-Object -ExpandProperty Source</pre>
     </section>

@@ -26,7 +26,7 @@ func (p preferences) validate() error {
 	if !slices.Contains([]string{"cli", "cmd", "powershell", "pwsh", "python", "jar"}, p.DefaultMode) {
 		return errors.New("默认启动方式无效。")
 	}
-	if !slices.Contains([]string{"", "gbk", "gb18030"}, p.Encoding) {
+	if !validOutputEncoding(p.Encoding) {
 		return errors.New("默认输出编码无效。")
 	}
 	return nil

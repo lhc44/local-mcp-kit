@@ -42,6 +42,10 @@ func (tool Tool) validateShell() error {
 	return nil
 }
 
+func useUTF8PowerShell(shell, encoding string) bool {
+	return shell == "powershell" && (encoding == "" || encoding == "utf-8")
+}
+
 func (tool Tool) shellLauncher() (string, []string, error) {
 	if tool.Shell != "pwsh" && runtime.GOOS != "windows" {
 		return "", nil, fmt.Errorf("%s is available on Windows", tool.Shell)
@@ -57,9 +61,23 @@ func (tool Tool) shellLauncher() (string, []string, error) {
 		}
 	}
 	if tool.Shell == "cmd" {
-		return target, []string{"/d", "/v:off", "/s", "/c", tool.Command}, nil
+		flags := []string{"/d", "/v:off"}
+		// Preserve byte streams in existing CMD pipes and redirections.
+		// For simple built-ins, /u preserves characters outside the OEM page.
+		if tool.Encoding == "utf-16le" || (tool.Encoding == "" && !strings.ContainsAny(tool.Command, "|<>")) {
+			flags = append(flags, "/u")
+		}
+		return target, append(flags, "/s", "/c", tool.Command), nil
 	}
-	words := utf16.Encode([]rune(tool.Command))
+	script := tool.Command
+	if useUTF8PowerShell(tool.Shell, tool.Encoding) {
+		// A separate script block preserves the user's leading directives
+		// and param block. Set the encodings only in this child process.
+		code := base64.StdEncoding.EncodeToString([]byte(script))
+		script = `[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + code + `'))))`
+	}
+	words := utf16.Encode([]rune(script))
 	data := make([]byte, len(words)*2)
 	for i, word := range words {
 		binary.LittleEndian.PutUint16(data[i*2:], word)

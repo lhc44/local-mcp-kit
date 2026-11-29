@@ -327,17 +327,44 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             choices = {"closeAction": "tray", "defaultMode": "pwsh", "encoding": "gbk"}
             dashboard_call("/api/settings", "PUT", choices)
             assert all(dashboard_call("/api/settings")[key] == value for key, value in choices.items())
+            input_text = "中文路径与参数"
+            file_tool = {**preview_tool, "title": "测试中文工具", "args": ["demo", "normalize"],
+                         "stdin": "{{input.text}}"}
+            run_request = {"config": {"version": 1, "tools": [file_tool], "flows": []},
+                           "name": file_tool["name"], "arguments": {"text": input_text}}
+            dashboard_call("/api/run", "POST", run_request)
+            summary = dashboard_call("/api/history")[0]
+            assert summary["kind"] == "tool" and summary["title"] == file_tool["title"]
+            assert summary["status"] == "success" and summary["exitCode"] == 0, summary
+            assert "arguments" not in summary and "output" not in summary, summary
+            file_tool["saveDetails"] = True
+            dashboard_call("/api/run", "POST", run_request)
+            details = dashboard_call("/api/history")[0]
+            assert json.loads(details["arguments"]) == {"text": input_text}, details
+            assert input_text in details["output"]
+            run_request["arguments"] = {"text": "中" * 4000}
+            dashboard_call("/api/run", "POST", run_request)
+            large = dashboard_call("/api/history")[0]
+            assert large["argumentsOmitted"] and "arguments" not in large, large
+
             if os.name == "nt":
                 executables = dashboard_call("/api/executables?q=powershell")
                 assert any(item["name"].lower() == "powershell.exe" and Path(item["path"]).is_file()
                            for item in executables), executables
+                folder = path.parent / "中文目录"
+                folder.mkdir()
+                (folder / "中文文件.txt").write_text("sample", encoding="utf-8")
                 commands = [
-                    ("cmd", 'echo Alpha beta | findstr /C:"Alpha beta"', "Alpha beta"),
-                    ("powershell", """Write-Output 'Alpha "beta"'; Write-Output '二' | Out-String""", 'Alpha "beta"'),
+                    ("cmd", 'echo Alpha beta | findstr /C:"Alpha beta"', "Alpha beta", ""),
+                    ("cmd", "echo 中文输出", "中文输出", ""),
+                    ("cmd", "dir /b", "中文文件.txt", ""),
+                    ("powershell", "param()\nGet-ChildItem -Name; [Console]::Error.WriteLine('中文错误')",
+                     "中文文件.txt", "中文错误"),
+                    ("powershell", """Write-Output 'Alpha "beta"'; Write-Output '中文' | Out-String""", "中文", ""),
                 ]
-                for shell, command, expected in commands:
+                for shell, command, expected, expected_stderr in commands:
                     entry = {"name": "shell_demo", "description": "Shell demo", "kind": "cli",
-                             "shell": shell, "command": command}
+                             "shell": shell, "command": command, "cwd": str(folder)}
                     preview = dashboard_call("/api/command-preview", "POST", {"tool": entry})
                     assert preview["script"] == command and preview["privilege"], preview
                     tested = dashboard_call("/api/run", "POST", {
@@ -345,6 +372,7 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
                         "name": entry["name"], "arguments": {},
                     })["result"]
                     assert tested["exitCode"] == 0 and expected in tested["stdout"], tested
+                    assert expected_stderr in tested["stderr"], tested
 
             remaining = saved["config"]
             remaining["flows"] = []

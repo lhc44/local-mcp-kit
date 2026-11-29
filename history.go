@@ -16,6 +16,11 @@ const (
 )
 
 type RunRecord struct {
+	Title       string      `json:"title,omitempty"`
+	Kind        string      `json:"kind,omitempty"`
+	ExitCode    *int        `json:"exitCode,omitempty"`
+	Saved       bool        `json:"savedDetails,omitempty"`
+	ArgsOmitted bool        `json:"argumentsOmitted,omitempty"`
 	Name        string      `json:"name"`
 	At          time.Time   `json:"at"`
 	Source      string      `json:"source"`
@@ -71,6 +76,34 @@ func traceJSON(value any) string {
 	return clipTrace(string(data))
 }
 
+func (entry *RunRecord) finish(ctx context.Context, started time.Time, result Result, details bool, args map[string]json.RawMessage) {
+	entry.ElapsedMS, entry.Status, entry.Failed = time.Since(started).Milliseconds(), "success", result.Failed
+	if result.Error != "" || result.ExitCode != 0 {
+		entry.Status = "failed"
+		if ctx.Err() != nil {
+			entry.Status = "cancelled"
+		}
+	}
+	if result.ExitCode >= 0 {
+		entry.ExitCode = &result.ExitCode
+	}
+	if !details {
+		return
+	}
+	entry.Saved = true
+	if args == nil {
+		args = map[string]json.RawMessage{}
+	}
+	data, err := json.Marshal(args)
+	if err == nil && len(data) <= traceFieldLimit {
+		entry.Arguments = string(data)
+	} else {
+		entry.ArgsOmitted = true
+	}
+	entry.Output = clipTrace(result.Stdout)
+	entry.ErrorOutput = clipTrace(strings.TrimSpace(result.Error + "\n" + result.Stderr))
+}
+
 func loadHistory(path string) ([]RunRecord, error) {
 	data := struct {
 		Runs []RunRecord `json:"runs"`
@@ -103,6 +136,7 @@ func recordRun(catalog string, entry RunRecord) error {
 			if len(runs) == 1 {
 				// Control characters can expand on encoding. Retain the summary.
 				runs[0].Trace, runs[0].Arguments, runs[0].Output, runs[0].ErrorOutput = nil, "", "", ""
+				runs[0].Saved, runs[0].ArgsOmitted = false, false
 			} else {
 				runs = runs[:len(runs)-1]
 			}

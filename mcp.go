@@ -46,6 +46,7 @@ type inFlightCall struct {
 }
 
 type toolDefinition struct {
+	Title       string     `json:"title,omitempty"`
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
 	InputSchema jsonSchema `json:"inputSchema"`
@@ -58,14 +59,14 @@ type jsonSchema struct {
 	AdditionalProperties bool                 `json:"additionalProperties"`
 }
 
-func definition(name, description string, inputs map[string]Parameter) toolDefinition {
+func definition(name, title, description string, inputs map[string]Parameter) toolDefinition {
 	schema := jsonSchema{Type: "object", Properties: make(map[string]Parameter)}
 	for name, parameter := range inputs {
 		schema.Properties[name] = parameter
 		schema.Required = append(schema.Required, name)
 	}
 	slices.Sort(schema.Required)
-	return toolDefinition{Name: name, Description: description, InputSchema: schema}
+	return toolDefinition{Name: name, Title: title, Description: description, InputSchema: schema}
 }
 
 func (c Catalog) definitions() []toolDefinition {
@@ -74,13 +75,13 @@ func (c Catalog) definitions() []toolDefinition {
 		if tool.LocalOnly {
 			continue
 		}
-		list = append(list, definition(tool.Name, tool.Description, tool.Inputs))
+		list = append(list, definition(tool.Name, tool.Title, tool.Description, tool.Inputs))
 	}
 	for _, flow := range c.config.Flows {
 		if flow.LocalOnly {
 			continue
 		}
-		list = append(list, definition(flow.Name, flow.Description, flow.Inputs))
+		list = append(list, definition(flow.Name, flow.Title, flow.Description, flow.Inputs))
 	}
 	slices.SortFunc(list, func(a, b toolDefinition) int {
 		if a.Name < b.Name {
