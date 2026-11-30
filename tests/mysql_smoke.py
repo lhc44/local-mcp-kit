@@ -37,15 +37,26 @@ config = {
         ],
     }],
 }
+config["tools"].extend([
+    {"name": "optional_order", "kind": "mysql", "connection": "orders_test", "description": "Optional order filter",
+     "sql": "SELECT id FROM orders WHERE (? IS NULL OR id = ?) ORDER BY id LIMIT ?",
+     "inputs": {"id": {"type": "integer", "optional": True}, "count": {"type": "integer", "optional": True, "default": 2}},
+     "bind": ["id", "id", "count"]},
+    {"name": "large_result", "kind": "mysql", "connection": "orders_test", "description": "Large query result",
+     "sql": "WITH RECURSIVE n AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM n WHERE id < 201) "
+            "SELECT id, REPEAT('x', 400) AS payload FROM n ORDER BY id"},
+])
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "config.json"
     path.write_text(json.dumps(config), encoding="utf-8")
 
-    def run(name, order_id, success=True, env=None):
+    def run(name, order_id=None, success=True, env=None, args=None):
+        if args is None:
+            args = {"order_id": order_id} if order_id is not None else {}
         result = subprocess.run(
             [exe, "--config", str(path), "run", name, "--input", "-"],
-            input=json.dumps({"order_id": order_id}), capture_output=True, text=True, encoding="utf-8", timeout=20, env=env,
+            input=json.dumps(args), capture_output=True, text=True, encoding="utf-8", timeout=20, env=env,
         )
         assert (result.returncode == 0) == success, (result.stdout, result.stderr)
         return json.loads(result.stdout)
@@ -66,6 +77,21 @@ with tempfile.TemporaryDirectory() as tmp:
         connection.update(host="127.0.0.1", port=port)
         path.write_text(json.dumps(config), encoding="utf-8")
     assert json.loads(run("read_order", 999)["stdout"]) == {"rows": [], "row_count": 0, "first": None}
+    assert json.loads(run("optional_order")["stdout"])["rows"] == [{"id": 1}, {"id": 2}]
+    assert json.loads(run("optional_order", args={"id": 2})["stdout"])["rows"] == [{"id": 2}]
+    assert json.loads(run("optional_order", args={"count": 0})["stdout"])["rows"] == []
+    query = next(tool for tool in config["tools"] if tool["name"] == "large_result")
+    assert "65536 bytes" in run("large_result", success=False)["error"]
+    query.update(maxRows=200, maxResultBytes=0)
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert "200 rows" in run("large_result", success=False)["error"]
+    query.update(maxRows=0)
+    path.write_text(json.dumps(config), encoding="utf-8")
+    large = run("large_result")["stdout"]
+    assert len(large.encode("utf-8")) > 65536 and json.loads(large)["row_count"] == 201
+    query.update(maxRows=201, maxResultBytes=len(large.encode("utf-8")))
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert run("large_result")["stdout"] == large
     high = run("check_order", 1)
     low = run("check_order", 2)
     assert json.loads(high["stdout"]) == {"normalized": "over_threshold"} and high["skippedSteps"] == ["small"], high
@@ -123,4 +149,4 @@ with tempfile.TemporaryDirectory() as tmp:
     result = subprocess.run([exe, "--config", str(path), "run", "read_order"], capture_output=True, text=True, timeout=20)
     assert result.returncode != 0 and json.loads(result.stdout)["error"]
 
-print("Real MySQL: prepared query, decimal JSON, empty rows, both conditional branches, and read-only enforcement passed.")
+print("Real MySQL: prepared queries, optional bindings, configurable result limits, flow conditions, and read-only enforcement passed.")

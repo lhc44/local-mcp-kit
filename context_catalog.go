@@ -184,7 +184,7 @@ func promptResult(cfg Config, params map[string]json.RawMessage) (map[string]any
 	var text strings.Builder
 	previous := 0
 	for _, match := range slotPattern.FindAllStringSubmatchIndex(prompt.Template, -1) {
-		value := values[prompt.Template[match[2]:match[3]]]
+		value := values[prompt.Template[match[2]:match[3]]].text
 		if text.Len()+match[0]-previous+len(value) > maxContextText {
 			return nil, errors.New("Rendered prompt exceeds 64 KiB")
 		}

@@ -53,17 +53,25 @@ type toolDefinition struct {
 }
 
 type jsonSchema struct {
-	Type                 string               `json:"type"`
-	Properties           map[string]Parameter `json:"properties"`
-	Required             []string             `json:"required,omitempty"`
-	AdditionalProperties bool                 `json:"additionalProperties"`
+	Type                 string                     `json:"type"`
+	Properties           map[string]parameterSchema `json:"properties"`
+	Required             []string                   `json:"required,omitempty"`
+	AdditionalProperties bool                       `json:"additionalProperties"`
+}
+
+type parameterSchema struct {
+	Type        string          `json:"type"`
+	Description string          `json:"description,omitempty"`
+	Default     json.RawMessage `json:"default,omitempty"`
 }
 
 func definition(name, title, description string, inputs map[string]Parameter) toolDefinition {
-	schema := jsonSchema{Type: "object", Properties: make(map[string]Parameter)}
+	schema := jsonSchema{Type: "object", Properties: make(map[string]parameterSchema)}
 	for name, parameter := range inputs {
-		schema.Properties[name] = parameter
-		schema.Required = append(schema.Required, name)
+		schema.Properties[name] = parameterSchema{Type: parameter.Type, Description: parameter.Description, Default: parameter.Default}
+		if !parameter.Optional {
+			schema.Required = append(schema.Required, name)
+		}
 	}
 	slices.Sort(schema.Required)
 	return toolDefinition{Name: name, Title: title, Description: description, InputSchema: schema}

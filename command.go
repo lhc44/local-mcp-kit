@@ -98,7 +98,7 @@ type commandPlan struct {
 }
 
 func (tool Tool) plan(base string, args map[string]json.RawMessage, substitute bool) (commandPlan, error) {
-	values := map[string]string{}
+	var values map[string]argumentValue
 	if substitute {
 		var err error
 		values, err = validateArguments(args, tool.Inputs)
@@ -111,7 +111,7 @@ func (tool Tool) plan(base string, args map[string]json.RawMessage, substitute b
 			return s
 		}
 		return slotPattern.ReplaceAllStringFunc(s, func(slot string) string {
-			return values[slot[8:len(slot)-2]]
+			return values[slot[8:len(slot)-2]].text
 		})
 	}
 	executable, argv, err := tool.launcher(base)

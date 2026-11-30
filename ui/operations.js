@@ -392,8 +392,8 @@ function runDetails(run) {
       // Older builds may have stored clipped JSON for display only.
     }
   }
-  const canReplay = entry && (argumentsForRun || !Object.keys(entry.inputs || {}).length);
-  const message = run.revision === state.revision
+  const canReplay = entry && (argumentsForRun || Object.values(entry.inputs || {}).every(param => param.optional));
+  const message = !argumentsForRun ? "将使用当前配置，请在执行前检查参数。" : run.revision === state.revision
     ? "已带入历史参数，请检查后再执行。"
     : "配置已更新，将使用当前工具或工作流定义。请检查历史参数后再执行。";
   openDialog("运行详情 · " + entryTitle(run), () => node("div", "form-stack",

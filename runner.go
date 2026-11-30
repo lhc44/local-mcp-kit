@@ -104,23 +104,34 @@ func integerValue(v json.Number) (int64, bool) {
 	return rat.Num().Int64(), true
 }
 
-func validateArguments(args map[string]json.RawMessage, inputs map[string]Parameter) (map[string]string, error) {
+type argumentValue struct {
+	raw  json.RawMessage
+	text string
+}
+
+func validateArguments(args map[string]json.RawMessage, inputs map[string]Parameter) (map[string]argumentValue, error) {
 	for name := range args {
 		if _, ok := inputs[name]; !ok {
 			return nil, fmt.Errorf("unexpected argument %q", name)
 		}
 	}
-	values := make(map[string]string, len(inputs))
+	values := make(map[string]argumentValue, len(inputs))
 	for name, input := range inputs {
 		raw, ok := args[name]
 		if !ok {
-			return nil, fmt.Errorf("missing required argument %q", name)
+			if !input.Optional {
+				return nil, fmt.Errorf("missing required argument %q", name)
+			}
+			raw = input.Default
+			if len(raw) == 0 {
+				continue
+			}
 		}
 		value, err := parameterText(raw, input.Type)
 		if err != nil {
 			return nil, fmt.Errorf("argument %q: %w", name, err)
 		}
-		values[name] = value
+		values[name] = argumentValue{raw: raw, text: value}
 	}
 	return values, nil
 }
@@ -245,12 +256,17 @@ func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawM
 }
 
 func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.RawMessage, observe func(StepTrace)) Result {
-	if _, err := validateArguments(args, flow.Inputs); err != nil {
+	resolved, err := validateArguments(args, flow.Inputs)
+	if err != nil {
 		return failure(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, duration(flow.Timeout, 120))
 	defer cancel()
-	values := flowValues{inputs: args, variables: make(map[string]json.RawMessage, len(flow.Variables)), outputs: make(map[string]Result)}
+	inputs := make(map[string]json.RawMessage, len(resolved))
+	for name, value := range resolved {
+		inputs[name] = value.raw
+	}
+	values := flowValues{inputs: inputs, variables: make(map[string]json.RawMessage, len(flow.Variables)), outputs: make(map[string]Result)}
 	for name, variable := range flow.Variables {
 		values.variables[name] = defaultVariable(variable.Type)
 	}
@@ -328,6 +344,9 @@ func runFlowTool(ctx context.Context, catalog Catalog, step Step, values flowVal
 	bound := make(map[string]json.RawMessage)
 	for name, raw := range step.With {
 		value, err := values.resolve(raw)
+		if errors.Is(err, errOmittedWorkflowInput) {
+			continue
+		}
 		if err != nil {
 			return failure(fmt.Errorf("bind %s: %w", name, err))
 		}
@@ -348,6 +367,8 @@ type flowValues struct {
 	outputs           map[string]Result
 }
 
+var errOmittedWorkflowInput = errors.New("optional workflow input was omitted")
+
 func (values flowValues) resolve(raw json.RawMessage) (json.RawMessage, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
@@ -358,7 +379,11 @@ func (values flowValues) resolve(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	if ref.Input != "" {
-		return values.inputs[ref.Input], nil
+		value, ok := values.inputs[ref.Input]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s", errOmittedWorkflowInput, ref.Input)
+		}
+		return value, nil
 	}
 	if ref.Variable != "" {
 		return values.variables[ref.Variable], nil

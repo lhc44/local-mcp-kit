@@ -109,7 +109,11 @@ textarea { resize: vertical; }
 details { border-top: 1px solid var(--line); padding-top: 11px; }
 summary { cursor: pointer; color: var(--accent); font-weight: 650; }
 details > .form-stack { margin-top: 12px; }
-.param-row { display: grid; grid-template-columns: minmax(75px, 1fr) minmax(68px, .65fr) minmax(90px, 1.3fr) auto; gap: 6px; align-items: end; margin-bottom: 8px; }
+.param-card { container-type: inline-size; margin-bottom: 10px; }
+.param-row { display: grid; grid-template-columns: minmax(72px, 1fr) minmax(64px, .7fr) minmax(112px, 1fr) minmax(80px, 1.2fr) auto; gap: 6px; align-items: end; }
+.param-default { margin-top: 6px; }
+.run-parameter { display: grid; gap: 6px; }
+.run-parameter .check-label { color: var(--muted); font-size: .875rem; }
 .editor-split { display: grid; grid-template-columns: 144px minmax(220px, 1fr) minmax(225px, .72fr); gap: 12px; flex: 1; min-height: 0; }
 .block-palette, .inspector { overflow: auto; min-height: 0; scrollbar-width: thin; overscroll-behavior: contain; }
 .block-palette { padding: 12px; }
@@ -233,7 +237,10 @@ dialog::backdrop { background: #122a32a1; }
 }
 @media (max-width: 390px) {
   .grid-two { grid-template-columns: 1fr; }
-  .param-row { grid-template-columns: 1fr 1fr; }
+}
+@container (max-width: 365px) {
+  .param-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .param-row button { justify-self: start; }
 }
 
 kbd { font-family: var(--mono); color: var(--accent); border: 1px solid var(--line); padding: 0 4px; border-radius: 4px; }
