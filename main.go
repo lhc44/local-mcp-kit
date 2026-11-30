@@ -89,7 +89,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		return nil
 	}
 	command, args := args[0], args[1:]
-	if name, slash := strings.CutPrefix(command, "/"); slash && namePattern.MatchString(name) {
+	if name, slash := strings.CutPrefix(command, "/"); slash && toolNamePattern.MatchString(name) {
 		command, args = "run", append([]string{name}, args...)
 	}
 	if command == "version" {

@@ -141,7 +141,7 @@ function commandPreviewPane() {
 }
 
 const agentToolExample = {
-  name: "git_status", title: "查看 Git 工作区状态", description: "查看指定本地 Git 仓库的工作区状态",
+  name: "git_status", description: "查看指定本地 Git 仓库的工作区状态",
   kind: "cli", target: "git", localOnly: true,
   inputs: { folder: { type: "string", description: "本地仓库目录的完整路径" } },
   args: ["-C", "{{input.folder}}", "status", "--short"], timeoutSeconds: 15,
@@ -150,15 +150,15 @@ const agentToolPrompt = `请按我的需求生成一个 Local MCP Kit 工具定�
 ${JSON.stringify(agentToolExample, null, 2)}
 
 字段规则：
-- 必填 name、description、kind。有可执行程序或脚本时填写 target。name 以小写英文字母开头，只含小写字母、数字、下划线或连字符。
+- 必填 name、description、kind。有可执行程序或脚本时填写 target。name 使用 1–128 个英文字母、数字、下划线、短横线或点，区分大小写。
 - kind 可选 cli、python、jar。args 为字符串数组，每个元素是一个独立的参数。输入类型可选 string、integer、number、boolean，用 {{input.参数名}} 引用 inputs 中声明的值。参数默认为必填。选填时加 "optional": true，可设置同类型的 "default"。省略没有默认值的选填参数时，占位符展开为空字符串。
 - 优先使用可执行程序及独立参数。Shell 内置命令或管道可用 kind: "cli"、shell: "cmd"、"powershell" 或 "pwsh"，将固定文本填入 command，省略 args。CMD 仅支持单行。输入值可通过 stdin 模板交给能读取标准输入的程序。
-- 可选字段 title（可写中文的显示名称）、runtime（Python 或 Java 解释器）、cwd、stdin、timeoutSeconds、encoding、group、tags、localOnly。请保持 localOnly: true，并在 description 说明工具用途。使用可查找的程序名称或我提供的路径。不要填入敏感凭据。
+- 可选字段 runtime（Python 或 Java 解释器）、cwd、stdin、timeoutSeconds、encoding、group、tags、localOnly。请保持 localOnly: true，并在 description 说明工具用途。使用可查找的程序名称或我提供的路径。不要填入敏感凭据。
 需求：在这里写我想创建什么工具。`;
 
 function mysqlAgentExample(connection) {
   return {
-    name: "mysql_echo", title: "MySQL 参数验证", description: "连接数据库并返回传入的文本",
+    name: "mysql_echo", description: "连接数据库并返回传入的文本",
     kind: "mysql", connection: connection || "", localOnly: true,
     inputs: { text: { type: "string", description: "要返回的文本" } },
     sql: "SELECT ? AS sample_text", bind: ["text"], timeoutSeconds: 20,
@@ -170,7 +170,7 @@ function mysqlAgentPrompt(connection) {
 ${pretty(mysqlAgentExample(connection))}
 
 规则：
-- kind 必须为 "mysql"。name 以小写英文字母开头，只含小写字母、数字、下划线或连字符。title 可写中文。
+- kind 必须为 "mysql"。name 使用 1–128 个英文字母、数字、下划线、短横线或点，区分大小写。
 - 只写一条返回结果的 SELECT 或 WITH ... SELECT，使用我提供的表名和列名。按我的需求决定 LIMIT。应用默认限制为 200 行、65536 字节。可以通过 maxRows、maxResultBytes 分别设置上限，值为 0 时关闭相应上限。
 - 使用 ? 作为运行时值的占位符。按 SQL 中 ? 的出现顺序列出 bind，重复用到的参数名重复填写。inputs 声明所有参数，类型为 string、integer、number 或 boolean。选填参数加 "optional": true，可设置同类型的 "default"。省略且没有默认值时绑定为 SQL NULL，例如 WHERE (? IS NULL OR id = ?) 对应 bind: ["order_id", "order_id"]。
 - connection 只填已保存的连接标识，可以留空由我导入时选择。保持 localOnly 为 true。无需主机、账号、密码或其他凭据。
@@ -180,9 +180,9 @@ ${pretty(mysqlAgentExample(connection))}
 需求：写明要查询的业务数据和返回字段。`;
 }
 
-function parseAgentToolJSON(text) {
+function parseAgentJSON(text, kind = "工具") {
   const parsed = json(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("请导入单个工具 JSON 对象。");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("请导入单个" + kind + " JSON 对象。");
   return parsed;
 }
 
@@ -204,7 +204,7 @@ function importAgentTool() {
     function refreshBinding() {
       let source;
       if (raw.value.trim()) {
-        try { source = parseAgentToolJSON(raw.value); } catch { /* Input may be incomplete. */ }
+        try { source = parseAgentJSON(raw.value); } catch { /* Input may be incomplete. */ }
       }
       if (source?.kind === "mysql" && source.connection !== previousConnection) {
         previousConnection = source.connection;
@@ -240,7 +240,7 @@ function importAgentTool() {
       next.disabled = true;
       showError(error);
       try {
-        const source = parseAgentToolJSON(raw.value);
+        const source = parseAgentJSON(raw.value);
         if (source.kind === "mysql") {
           if (!connections.length) throw new Error("请先在「开发连接」中保存一条 MySQL 连接。");
           if (!connection.value) {
@@ -271,6 +271,93 @@ function importAgentTool() {
         button("从文件读取", () => file.click(), "small")),
       rawField, file, error,
       node("div", "dialog-footer", button("取消", () => dialog.close()), next));
+  });
+}
+
+function workflowAgentPrompt(tools, current, replace) {
+  const available = tools.map(tool => ({
+    name: tool.name,
+    kind: tool.kind,
+    inputs: Object.fromEntries(Object.entries(tool.inputs || {}).map(([name, param]) => [
+      name, { type: param.type, ...(param.optional ? { optional: true } : {}) },
+    ])),
+  }));
+  const first = available[0] || { name: "ExistingTool", inputs: {} };
+  const inputs = Object.fromEntries(Object.entries(first.inputs).filter(([, param]) => !param.optional));
+  const sample = {
+    name: "Query.Workflow", description: "按输入执行已注册的工具并整理结果",
+    inputs, steps: [{ id: "query", tool: first.name,
+      with: Object.fromEntries(Object.keys(inputs).map(name => [name, { input: name }])) }],
+    output: [{ name: "result", from: { step: "query", output: "stdout" } }],
+  };
+  const source = current && { name: current.name, description: current.description, inputs: current.inputs,
+    variables: current.variables, steps: current.steps, output: current.output, timeoutSeconds: current.timeoutSeconds };
+  return `为 Local MCP Kit 生成一个工作流定义。请只输出单个 JSON 对象，使用下列规则。
+
+可用工具及入参类型
+${pretty(available)}
+
+${source ? "当前工作流草稿" : "工作流结构参考"}
+${pretty(source || sample)}
+
+1. 填写 name、description、steps。name 用 1–128 个英文字母、数字、下划线、短横线或点，区分大小写。${replace ? "保持 name 为 " + replace + "。" : ""}
+2. steps 按执行顺序列出。每个工具步骤包含 id、tool 和需要的 with。tool 只能是上面已有工具的名称，不能杜撰工具。步骤 id、入参名和变量名以小写字母开头，可包含小写字母、数字、下划线、短横线。
+3. 在 inputs 声明调用者填写的参数，type 可选 string、integer、number、boolean。选填可加 optional: true 及同类型 default。用 {"input":"参数名"} 绑定工作流输入。固定数值、布尔值和文本可直接填写。
+4. 绑定前面步骤的输出可写 {"step":"步骤ID","output":"json","pointer":"/first/USERID"}。JSON 路径需根据真实数据确定，读取整段文本用 output: "stdout"。MySQL 工作流内部输出有 first、rows 和 row_count。
+5. 自定义最终输出使用 output 数组。每项用 name 指定 JSON 字段名，用 from 引用输入、变量或步骤输出，或用 value 给定固定 JSON。只返回最后一步时省略 output。
+6. 描述可以用中文。缺少工具或真实字段信息时先询问，避免生成无法导入的定义。
+
+需求：填写具体步骤、参数和期望返回的 JSON 字段。`;
+}
+
+function importAgentWorkflow(current, replace) {
+  openDialog(current ? "AI 编辑工作流" : "导入工作流 JSON", () => {
+    const raw = textarea("", "粘贴 AI 生成的工作流 JSON", 14, "code");
+    const rawField = field("工作流 JSON", raw, "", true);
+    const file = input("", "", "file");
+    file.accept = ".json,application/json";
+    file.hidden = true;
+    const error = errorBox();
+    file.addEventListener("change", async () => {
+      const selected = file.files[0];
+      if (!selected) return;
+      try {
+        if (selected.size > 128 * 1024) throw new Error("工作流文件不能超过 128 KiB。");
+        raw.value = (await selected.text()).replace(/^\uFEFF/, "");
+        showError(error);
+      } catch (err) { showError(error, localError(err)); }
+      finally { file.value = ""; }
+    });
+    const next = button("校验并打开草稿", async () => {
+      if (!checkRequired(rawField)) return;
+      next.disabled = true;
+      showError(error);
+      try {
+        const flow = parseAgentJSON(raw.value, "工作流");
+        delete flow.title;
+        flow.localOnly = replace ? Boolean(current.localOnly) : true;
+        if (current) {
+          for (const key of ["group", "tags", "resources", "saveDetails"]) {
+            if (Object.hasOwn(current, key)) flow[key] = current[key];
+          }
+        }
+        const draft = await api("validate-flow", "POST", { flow, replace });
+        if (!raw.isConnected || !dialog.open) return;
+        editFlow(replace ? state.config.flows.find(item => item.name === replace) : null, draft);
+      } catch (err) {
+        if (raw.isConnected) showError(error, localError(err));
+      } finally {
+        next.disabled = false;
+      }
+    }, "primary");
+    return node("div", "form-stack",
+      node("p", "", "复制提示词给 AI，补充需求，再把生成的 JSON 粘贴回来。提示词包含本机工具的名称和入参类型。"),
+      current && node("p", "caption", "导入结果会打开为编辑草稿，保存后生效。"),
+      node("div", "actions",
+        button("复制 AI 提示词", () => copyCommandText(workflowAgentPrompt(state.config.tools, current, replace), "AI 提示词"), "small"),
+        current && button("填入当前工作流 JSON", () => { raw.value = pretty(current); showError(error); }, "small"),
+        button("从文件读取", () => file.click(), "small")),
+      rawField, file, error, node("div", "dialog-footer", button("取消", () => dialog.close()), next));
   });
 }
 

@@ -22,7 +22,56 @@ const (
 	maxVariables  = 32
 )
 
-var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	configVersion = 1
+	maxFile       = 2 << 20
+	maxTools      = 100
+	maxSteps      = 32
+	maxVariables  = 32
+)
+
+)
+var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	configVersion = 1
+	maxFile       = 2 << 20
+	maxTools      = 100
+	maxSteps      = 32
+	maxVariables  = 32
+)
+
+)
 var slotPattern = regexp.MustCompile(`\{\{input\.([a-z][a-z0-9_-]{0,63})\}\}`)
 
 type Parameter struct {
@@ -265,8 +314,8 @@ func (cfg Config) validate() error {
 }
 
 func validateEntry(name, description string, inputs map[string]Parameter, seen map[string]bool) error {
-	if !namePattern.MatchString(name) || seen[name] {
-		return fmt.Errorf("invalid or duplicate name %q (use lowercase ASCII letters, digits, _ or -)", name)
+	if !toolNamePattern.MatchString(name) || seen[name] {
+		return fmt.Errorf("invalid or duplicate name %q (use 1–128 ASCII letters, digits, _, - or .)", name)
 	}
 	if strings.TrimSpace(description) == "" || len(description) > 4096 {
 		return fmt.Errorf("%s: description must contain 1–4096 bytes", name)
