@@ -95,6 +95,15 @@ with tempfile.TemporaryDirectory(prefix="Local MCP desktop ") as temp:
         with urllib.request.urlopen(url, timeout=5) as response:
             assert b"Local MCP Kit" in response.read()
 
+        user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+        user32.ShowWindow(window, 0)  # SW_HIDE also works on runners without a tray.
+        eventually(lambda: not user32.IsWindowVisible(window), "test window did not hide", 5)
+        duplicate = subprocess.run([str(exe)], capture_output=True, env=env, timeout=12)
+        assert duplicate.returncode == 0, duplicate.stderr.decode(errors="replace")
+        assert not duplicate.stdout, "second launch booted another workbench"
+        eventually(lambda: user32.IsWindowVisible(window), "second launch did not restore the first window", 5)
+        assert workbench() == window
+
         if user32.GetPropW(window, "LocalMCPKit.TrayReady"):
             assert user32.PostMessageW(window, 0x0010, 0, 0)
             def close_prompt():

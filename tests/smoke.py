@@ -553,11 +553,30 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             assert json.loads(recorded["response"]) == result
             assert next(e for e in entries if e["method"] == "missing/method")["rpcCode"] == -32601
             assert {e["method"] for e in entries} >= {"prompts/list", "resources/list"}
+            storage = dashboard_call("/api/record-storage")
+            assert storage["mcpLog"]["bytes"] == Path(storage["mcpLog"]["path"]).stat().st_size > 0
+            assert storage["history"]["bytes"] == Path(storage["history"]["path"]).stat().st_size > 0
+
+            old_runs = {"kind": "history", "data": {"runs": dashboard_call("/api/history")}}
+            dashboard_call("/api/history", "DELETE")
+            assert dashboard_call("/api/history") == []
+            assert dashboard_call("/api/record-storage")["history"]["bytes"] == 0
+            for _ in range(2):
+                assert dashboard_call("/api/record-storage/import", "POST", old_runs) == {"ok": True}
+            assert dashboard_call("/api/history") == old_runs["data"]["runs"]
+
             cleared = dashboard_call("/api/mcp-log", "PUT", {"mode": "off", "clear": True})
             assert cleared == {"mode": "off", "entries": []}
             with Client() as client:
                 assert "result" in client.request(8, "ping")
             assert dashboard_call("/api/mcp-log") == cleared
+            assert dashboard_call("/api/record-storage")["mcpLog"]["bytes"] == 0
+            old_log = {"kind": "mcpLog", "data": {"entries": entries}}
+            for _ in range(2):
+                assert dashboard_call("/api/record-storage/import", "POST", old_log) == {"ok": True}
+            restored = dashboard_call("/api/mcp-log")
+            assert restored["mode"] == "off"
+            assert sorted(map(json.dumps, restored["entries"])) == sorted(map(json.dumps, entries))
             with urllib.request.urlopen(origin + "/guide.html", timeout=10) as guide:
                 assert "Local MCP Kit 使用手册" in guide.read().decode("utf-8")
         finally:

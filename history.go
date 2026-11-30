@@ -123,24 +123,27 @@ func recordRun(catalog string, entry RunRecord) error {
 		if err != nil {
 			return err
 		}
-		runs = append(runs, entry)
-		slices.SortStableFunc(runs, func(a, b RunRecord) int { return b.At.Compare(a.At) })
-		runs = runs[:min(historyLimit, len(runs))]
-		for {
-			data, err := json.Marshal(map[string][]RunRecord{"runs": runs})
-			if err != nil {
-				return err
-			}
-			if len(data)+1 <= maxFile {
-				return atomicWrite(path, append(data, '\n'))
-			}
-			if len(runs) == 1 {
-				// Control characters can expand on encoding. Retain the summary.
-				runs[0].Trace, runs[0].Arguments, runs[0].Output, runs[0].ErrorOutput = nil, "", "", ""
-				runs[0].Saved, runs[0].ArgsOmitted = false, false
-			} else {
-				runs = runs[:len(runs)-1]
-			}
-		}
+		return saveHistory(path, append(runs, entry))
 	})
+}
+
+func saveHistory(path string, runs []RunRecord) error {
+	slices.SortStableFunc(runs, func(a, b RunRecord) int { return b.At.Compare(a.At) })
+	runs = runs[:min(historyLimit, len(runs))]
+	for {
+		data, err := json.Marshal(map[string][]RunRecord{"runs": runs})
+		if err != nil {
+			return err
+		}
+		if len(data)+1 <= maxFile {
+			return atomicWrite(path, append(data, '\n'))
+		}
+		if len(runs) == 1 && runs[0].Saved {
+			// Control characters can expand on encoding. Retain the summary.
+			runs[0].Trace, runs[0].Arguments, runs[0].Output, runs[0].ErrorOutput = nil, "", "", ""
+			runs[0].Saved, runs[0].ArgsOmitted = false, false
+		} else {
+			runs = runs[:len(runs)-1]
+		}
+	}
 }
