@@ -129,6 +129,8 @@ json
       <h2>常见问题</h2>
       <dl class="guide-list">
         <dt>PowerShell 能找到程序，客户端却找不到</dt><dd>它们可能使用不同的 PATH。用完整路径最明确。可以用以下命令定位，然后把返回的路径填入表单。修改系统 PATH 后，可重启工作台和客户端。</dd>
+        <dt>MySQL 服务端没有启用 TLS</dt><dd>编辑相应连接。可信内网可用 IP 地址并将 TLS 模式切换为「关闭 TLS（内网）」，测试成功后保存。这个连接将以明文传输。</dd>
+        <dt>查看客户端调用的 MCP 原语</dt><dd>打开「MCP 日志」并刷新。可按工具、提示词或资源筛选。需要检查新报文时，可开启「记录请求和响应 JSON」，再查看报文详情。</dd>
         <dt>退出码非零或输出乱码</dt><dd>试运行中查看标准错误和退出码，再在 PowerShell 用相同程序、工作目录和参数验证。新工具默认自动识别编码。旧工具仍乱码时，可在编辑页的高级选项切换为自动识别，或指定 GBK、GB18030 或 UTF-16。</dd>
       </dl>
       <pre>Get-Command git.exe -CommandType Application | Select-Object -ExpandProperty Source</pre>

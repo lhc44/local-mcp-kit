@@ -35,3 +35,27 @@ func TestWindowsMySQLPasswordRoundTrip(t *testing.T) {
 		t.Fatal("credential was not removed")
 	}
 }
+
+func TestWindowsMySQLLegacyPasswordAfterTLSChange(t *testing.T) {
+	catalog := filepath.Join(t.TempDir(), "config.json")
+	connection := MySQLConnection{Name: "test", Host: "127.0.0.1", Database: "sample", User: "reader", TLSMode: "disabled"}
+	if err := storeMySQLPassword(connection.credentialPath(catalog, true), "legacy-password"); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := connection.loadPassword(catalog); err != nil || value != "legacy-password" {
+		t.Fatalf("legacy credential no longer loads: %v", err)
+	}
+	if err := connection.savePassword(catalog, "new-password"); err != nil {
+		t.Fatal(err)
+	}
+	connection.TLSMode = "verify"
+	if value, err := connection.loadPassword(catalog); err != nil || value != "new-password" {
+		t.Fatalf("changing TLS mode discarded the password: %v", err)
+	}
+	if err := connection.savePassword(catalog, ""); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := connection.loadPassword(catalog); err != nil || value != "" {
+		t.Fatalf("cleared password was still available: %v", err)
+	}
+}

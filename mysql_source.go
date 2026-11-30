@@ -33,6 +33,7 @@ type MySQLConnection struct {
 	User        string `json:"user"`
 	PasswordEnv string `json:"passwordEnv,omitempty"`
 	LocalNoTLS  bool   `json:"localNoTls,omitempty"`
+	TLSMode     string `json:"tlsMode,omitempty"`
 }
 
 func (c MySQLConnection) validate() error {
@@ -50,19 +51,68 @@ func (c MySQLConnection) validate() error {
 	if c.PasswordEnv != "" && !variableName.MatchString(c.PasswordEnv) {
 		return errors.New("invalid password environment variable name")
 	}
-	if c.LocalNoTLS && !ip.IsLoopback() {
-		return errors.New("unencrypted connections require a loopback IP such as 127.0.0.1")
+	switch c.tlsMode() {
+	case "verify":
+	case "disabled":
+		if c.TLSMode == "" && c.LocalNoTLS && !ip.IsLoopback() {
+			return errors.New("legacy localNoTls requires a loopback IP")
+		}
+		if !ip.IsPrivate() && !ip.IsLoopback() {
+			return errors.New("关闭 TLS 时需填写内网 IP 或回环 IP，例如 172.16.0.10 或 127.0.0.1。")
+		}
+	default:
+		return fmt.Errorf("unknown MySQL TLS mode %q", c.TLSMode)
 	}
 	return nil
 }
 
+func (c MySQLConnection) tlsMode() string {
+	if c.TLSMode != "" {
+		return c.TLSMode
+	}
+	if c.LocalNoTLS {
+		return "disabled"
+	}
+	return "verify"
+}
+
 func (c MySQLConnection) secretPath(catalog string) string {
+	return c.credentialPath(catalog, false)
+}
+
+func (c MySQLConnection) credentialPath(catalog string, legacyLocal bool) string {
 	if c.Port == 0 {
 		c.Port = 3306
 	}
 	c.PasswordEnv = ""
+	c.TLSMode, c.LocalNoTLS = "", legacyLocal
 	identity, _ := json.Marshal(c)
 	return filepath.Join(catalog+".mysql", fmt.Sprintf("%x.dat", sha256.Sum256(identity)))
+}
+
+func (c MySQLConnection) loadPassword(catalog string) (string, error) {
+	password, err := loadMySQLPassword(c.secretPath(catalog))
+	if err == nil && password == "" && net.ParseIP(c.Host).IsLoopback() {
+		return loadMySQLPassword(c.credentialPath(catalog, true))
+	}
+	return password, err
+}
+
+func (c MySQLConnection) savePassword(catalog, password string) error {
+	if err := storeMySQLPassword(c.secretPath(catalog), password); err != nil {
+		return err
+	}
+	if net.ParseIP(c.Host).IsLoopback() {
+		return storeMySQLPassword(c.credentialPath(catalog, true), "")
+	}
+	return nil
+}
+
+func mysqlConnectionError(err error) error {
+	if errors.Is(err, mysql.ErrNoTLS) {
+		return errors.New("服务端没有启用 TLS。可信内网连接可在此连接的 TLS 模式中选择「关闭 TLS（内网）」后重试。")
+	}
+	return err
 }
 
 func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) {
@@ -88,13 +138,13 @@ func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) 
 		}
 	} else {
 		var err error
-		cfg.Passwd, err = loadMySQLPassword(c.secretPath(catalog))
+		cfg.Passwd, err = c.loadPassword(catalog)
 		if err != nil {
 			return nil, fmt.Errorf("could not read local MySQL password: %w", err)
 		}
 	}
 	cfg.TLSConfig = "true"
-	if c.LocalNoTLS {
+	if c.tlsMode() == "disabled" {
 		cfg.TLSConfig = "false"
 	}
 	cfg.Timeout = 5 * time.Second
@@ -169,7 +219,7 @@ func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLC
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return failure(err)
+		return failure(mysqlConnectionError(err))
 	}
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, tool.SQL)

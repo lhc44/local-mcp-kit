@@ -167,6 +167,8 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("GET /api/stats", d.stats)
 	mux.HandleFunc("POST /api/run", d.run)
 	mux.HandleFunc("GET /api/history", d.history)
+	mux.HandleFunc("GET /api/mcp-log", d.mcpLog)
+	mux.HandleFunc("PUT /api/mcp-log", d.mcpLog)
 	mux.HandleFunc("GET /api/dependencies", d.dependencies)
 	mux.HandleFunc("GET /api/packs/sample", d.samplePack)
 	mux.HandleFunc("POST /api/packs/export", d.exportPack)

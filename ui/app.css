@@ -306,3 +306,8 @@ kbd { font-family: var(--mono); color: var(--accent); border: 1px solid var(--li
 @media (max-width: 850px) {
   .tool-editor-page .command-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+.mcp-log-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+.mcp-log-controls .field { min-width: min(100%, 248px); }
+.mcp-log-filters { margin-block: 14px; }
+#content[data-view="mcp-log"] article { overflow-wrap: anywhere; }

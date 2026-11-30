@@ -43,7 +43,7 @@ func (d *dashboard) pingMySQL(w http.ResponseWriter, r *http.Request) {
 		err = db.PingContext(ctx)
 	}
 	if err != nil {
-		dashboardError(w, http.StatusUnprocessableEntity, err)
+		dashboardError(w, http.StatusUnprocessableEntity, mysqlConnectionError(err))
 		return
 	}
 	dashboardJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -54,7 +54,7 @@ func (d *dashboard) setMySQLPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := storeMySQLPassword(input.Connection.secretPath(d.path), input.Password); err != nil {
+	if err := input.Connection.savePassword(d.path, input.Password); err != nil {
 		dashboardError(w, http.StatusUnprocessableEntity, err)
 		return
 	}

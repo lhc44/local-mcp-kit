@@ -52,6 +52,19 @@ with tempfile.TemporaryDirectory() as tmp:
 
     found = json.loads(run("read_order", 1)["stdout"])
     assert found == {"rows": [{"amount": 12.99, "total_cents": 1299, "label": "中文"}], "row_count": 1, "first": {"amount": 12.99, "total_cents": 1299, "label": "中文"}}, found
+    # Changing the connection to the new TLS option keeps the same query path.
+    connection = config["mysql"][0]
+    del connection["localNoTls"]
+    connection["tlsMode"] = "disabled"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert json.loads(run("read_order", 1)["stdout"]) == found
+    private_host = os.environ.get("MCP_KIT_MYSQL_TEST_PRIVATE_HOST")
+    if private_host:
+        connection.update(host=private_host, port=3306)
+        path.write_text(json.dumps(config), encoding="utf-8")
+        assert json.loads(run("read_order", 1)["stdout"]) == found
+        connection.update(host="127.0.0.1", port=port)
+        path.write_text(json.dumps(config), encoding="utf-8")
     assert json.loads(run("read_order", 999)["stdout"]) == {"rows": [], "row_count": 0, "first": None}
     high = run("check_order", 1)
     low = run("check_order", 2)

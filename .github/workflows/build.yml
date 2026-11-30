@@ -102,6 +102,7 @@ jobs:
           CREATE USER 'fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
           GRANT SELECT ON orders_test.* TO 'fixture_reader'@'%';
           SQL
+          export MCP_KIT_MYSQL_TEST_PRIVATE_HOST=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' local-mcp-kit-db)
           python tests/mysql_smoke.py dist/local-mcp-kit 33306
 
   release:

@@ -179,7 +179,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		if len(args) != 0 {
 			return errors.New("usage: serve")
 		}
-		return serve(ctx, path, in, out)
+		return serve(ctx, path, in, out, stderr)
 	case "list", "check":
 		if len(args) != 0 {
 			return fmt.Errorf("usage: %s", command)
