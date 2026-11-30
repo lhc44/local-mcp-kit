@@ -374,7 +374,7 @@ function renderTools() {
 function readParams(rows) {
   const entries = Object.create(null);
   for (const row of rows.children) {
-    const [name, type, description, mode] = Array.from(row.querySelectorAll(".param-row input, .param-row select"), el => el.value.trim());
+    const [name, type, mode, description] = Array.from(row.querySelectorAll(".param-row input, .param-row select"), el => el.value.trim());
     if (!validName.test(name)) throw new Error("参数名需以小写字母开头，可包含数字、下划线或连字符。");
     if (Object.hasOwn(entries, name)) throw new Error("重复参数：" + name);
     entries[name] = { type };
