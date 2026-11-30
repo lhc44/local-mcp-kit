@@ -71,6 +71,7 @@ json
         <li>到可视化编排添加步骤，选择固定值、工作流输入或前序步骤输出作为参数来源。试运行并保存。</li>
         <li>打开「客户端接入」，复制对应的 stdio 配置。两端应使用同一个配置文件。客户端若仍显示旧的清单，刷新 MCP 或重连。</li>
       </ol>
+      <p>默认发布的工作流在客户端中是一个工具。客户端传入工作流自己的参数，MCP 服务执行内部步骤。内部工具可以单独设为「仅本机」，仍可在工作流中使用。</p>
       <p>在工作台按 <kbd>/</kbd> 可手动选中工具或工作流执行。兼容的 CodeBuddy CLI 可从斜杠菜单选择已注册的提示模板。</p>
     </section>
     <section class="panel panel-pad form-stack" id="packs">
@@ -90,6 +91,7 @@ json
         <li>在画布加入查询和「判断 / 断言」。如果 SQL 选择了 <code>total_cents</code>，取首行金额可用 JSON Pointer <code>/first/total_cents</code>。</li>
         <li>后续步骤可选择「判断为真」或「判断为假」时执行。若把判断设为断言，结果为假时流程报错并结束。</li>
       </ol>
+      <p>也可以到「工具库 → 导入工具 JSON」选「MySQL 查询」，复制 AI 提示词并提供相关表结构。粘贴生成的 JSON、选择已保存的连接，草稿即可带入 SQL、入参和绑定顺序，供你试运行后保存。</p>
       <pre>SELECT total_cents FROM orders WHERE id = ?</pre>
       <p>上例需要一个整数入参 <code>order_id</code>，在 SQL 参数顺序中填 <code>order_id</code>。查询使用只读事务。</p>
     </section>
