@@ -100,6 +100,24 @@ with tempfile.TemporaryDirectory() as tmp:
         "name": "return_order", "description": "Return the final MySQL query",
         "steps": [{"id": "read", "tool": "read_order", "with": {"order_id": 1}}],
     })
+    config["flows"].append({
+        "name": "format_order", "description": "Combine two MySQL results",
+        "steps": [
+            {"id": "read", "tool": "read_order", "with": {"order_id": 1}},
+            {"id": "related", "tool": "optional_order", "with": {
+                "id": {"step": "read", "output": "json", "pointer": "/first/total_cents"},
+            }},
+        ],
+        "output": [
+            {"name": "订单", "from": {"step": "read", "output": "json", "pointer": "/first"}},
+            {"name": "related", "from": {"step": "related", "output": "json", "pointer": "/rows"}},
+            {"name": "metadata", "value": {"verified": False, "items": [None, 1]}},
+        ],
+    })
+    formatted = {"订单": found["first"], "related": [], "metadata": {"verified": False, "items": [None, 1]}}
+    path.write_text(json.dumps(config), encoding="utf-8")
+    local = run("format_order")
+    assert local["completedSteps"] == ["read", "related"] and json.loads(local["stdout"]) == formatted
     # A published visual workflow is one MCP tool. A local-only query can
     # still be used as an internal step and stays out of the tool list.
     config["tools"][0]["localOnly"] = True
@@ -131,6 +149,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert content["type"] == "text" and json.loads(content["text"]) == expected, content
 
         query_result(3, {"_meta": meta, "name": "return_order"}, expected)
+        query_result("formatted", {"_meta": meta, "name": "format_order"}, formatted)
         config["tools"][0]["localOnly"] = False
         path.write_text(json.dumps(config), encoding="utf-8")
         query_result(4, {"_meta": meta, "name": "read_order", "arguments": {"order_id": 1}}, expected)

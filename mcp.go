@@ -393,7 +393,7 @@ func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, 
 			"content": []map[string]string{{"type": "text", "text": string(serialized)}},
 			"isError": result.Error != "",
 		}
-		if structured && !result.mysqlQuery {
+		if structured && !result.mysqlQuery && !result.workflowOutput {
 			reply["structuredContent"] = result
 		}
 		s.reply(trace, id, complete(modern, reply), nil)
@@ -401,6 +401,9 @@ func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, 
 }
 
 func mcpToolText(result Result) ([]byte, error) {
+	if result.workflowOutput {
+		return []byte(result.Stdout), nil
+	}
 	if !result.mysqlQuery {
 		return json.Marshal(result)
 	}

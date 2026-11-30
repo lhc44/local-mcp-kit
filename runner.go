@@ -31,6 +31,7 @@ type Result struct {
 	stdoutTruncated bool
 	stderrTruncated bool
 	mysqlQuery      bool
+	workflowOutput  bool
 }
 
 func failure(err error) Result {
@@ -324,8 +325,34 @@ func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.
 		values.outputs[step.ID] = result
 		completed = append(completed, step.ID)
 	}
+	if len(flow.Output) != 0 {
+		result = flow.outputResult(values)
+	}
 	result.Steps, result.Skipped = completed, skipped
 	return result
+}
+
+func (flow Flow) outputResult(values flowValues) Result {
+	output := make(map[string]json.RawMessage, len(flow.Output))
+	for _, field := range flow.Output {
+		value := field.Value
+		if len(field.From) != 0 {
+			var err error
+			value, err = values.resolve(field.From)
+			switch {
+			case errors.Is(err, errOmittedWorkflowInput), errors.Is(err, errStepNotRun):
+				value = json.RawMessage("null")
+			case err != nil:
+				return failure(fmt.Errorf("workflow output field %q: %w", field.Name, err))
+			}
+		}
+		output[field.Name] = value
+	}
+	data, err := json.Marshal(output)
+	if err != nil {
+		return failure(err)
+	}
+	return Result{Stdout: string(data), workflowOutput: true}
 }
 
 func traceForStep(step Step) StepTrace {
@@ -369,6 +396,7 @@ type flowValues struct {
 }
 
 var errOmittedWorkflowInput = errors.New("optional workflow input was omitted")
+var errStepNotRun = errors.New("did not run")
 
 func (values flowValues) resolve(raw json.RawMessage) (json.RawMessage, error) {
 	raw = bytes.TrimSpace(raw)
@@ -391,7 +419,7 @@ func (values flowValues) resolve(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	result, ok := values.outputs[ref.Step]
 	if !ok {
-		return nil, fmt.Errorf("step %s did not run", ref.Step)
+		return nil, fmt.Errorf("step %s %w", ref.Step, errStepNotRun)
 	}
 	if ref.Output == "stderr" {
 		if result.stderrTruncated {

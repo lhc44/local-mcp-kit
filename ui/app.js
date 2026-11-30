@@ -618,6 +618,7 @@ function editTool(original, preset) {
 
 function localError(error) {
   const text = error.message || String(error);
+  if (text.includes("workflow output field")) return "请检查「最终输出」的字段名称和来源。\n" + text;
   if (text.includes("free-form shell requires fixed")) return "请输入固定的 Shell 命令。MCP 参数可通过标准输入模板传递。";
   if (text.includes("CMD accepts a single")) return "CMD 自由命令仅支持一行。多行命令可使用 PowerShell。";
   if (text.includes("invalid or duplicate name")) return "名称格式无效或已存在。请检查工具名或步骤 ID。\n" + text;
@@ -1064,10 +1065,8 @@ function renderFlowEditor() {
         stepName.value = step.id;
         return;
       }
-      for (const item of flow.steps) {
-        for (const binding of stepReferences(item)) {
-          if (binding?.step === step.id) binding.step = next;
-        }
+      for (const binding of [...flow.steps.flatMap(stepReferences), ...(flow.output || []).map(field => field.from)]) {
+        if (binding?.step === step.id) binding.step = next;
       }
       step.id = next;
       mark();
@@ -1082,15 +1081,16 @@ function renderFlowEditor() {
     } else {
       step.with ||= {};
       const bindings = Object.entries(tool?.inputs || {}).filter(([key]) => key !== step.loop?.input).map(([key, param]) =>
-        bindingEditor(flow, editor.selected, step, key, param, mark));
+        bindingEditor(flow, editor.selected, step, key, param, mark, trace));
       settings = node("div", "form-stack", node("p", "", tool?.description),
         step.loop && loopFields(flow, editor.selected, step, tool, mark, () => { drawFlow(); drawInspector(); }),
         gateFields(flow, editor.selected, step, () => { mark(); drawFlow(); }),
         node("h3", "", "参数绑定"), ...(bindings.length ? bindings : [node("p", "", "这个工具没有必填参数。")]));
     }
     const remove = button("移除此步骤", async () => {
-      const used = flow.steps.some(item => stepReferences(item).some(binding => binding?.step === step.id));
-      if (used && !(await confirmAction("移除这块积木？", "后续步骤仍引用它，移除后需要重新绑定。", "移除积木"))) return;
+      const usedByStep = flow.steps.some(item => stepReferences(item).some(binding => binding?.step === step.id));
+      const usedByOutput = (flow.output || []).some(field => field.from?.step === step.id);
+      if ((usedByStep || usedByOutput) && !(await confirmAction("移除这块积木？", "后续步骤或最终输出仍引用它，移除后需要重新绑定。", "移除积木"))) return;
       flow.steps.splice(editor.selected, 1);
       mark();
       choose(Math.max(0, Math.min(editor.selected, flow.steps.length - 1)));
@@ -1325,8 +1325,15 @@ function renderFlowEditor() {
   const viewControls = node("div", "view-controls", blocksMode, canvasMode);
   viewControls.setAttribute("aria-label", "编排视图");
   viewControls.setAttribute("role", "group");
+  const output = button("最终输出", () => {
+    try {
+      update();
+      showError(errors);
+      editWorkflowOutput(flow, trace, mark);
+    } catch (err) { showError(errors, err); }
+  }, "small");
   const editorHeading = heading(editor.before ? entryTitle(flow) : "新建工作流", "",
-    button("返回列表", () => page("flows")), run, saveFlow);
+    button("返回列表", () => page("flows")), output, run, saveFlow);
   content.replaceChildren(editorHeading, metadata, errors,
     node("div", "editor-split", palette, node("section", "panel flow-desk",
       node("div", "desk-toolbar", viewControls, arrange), flowView), inspector));
@@ -1500,7 +1507,7 @@ function loopFields(flow, index, step, tool, mark, refresh) {
     field("列表来源", source), fields, node("small", "subtle", "依次执行，最多 50 项。结果按顺序返回为 JSON 数组。"));
 }
 
-function bindingEditor(flow, index, step, key, param, mark) {
+function bindingEditor(flow, index, step, key, param, mark, trace) {
   const earlier = flow.steps.slice(0, index);
   const current = step.with[key];
   const kind = current?.variable ? "variable" : current?.input ? "input" : current?.step ? "output" : current === undefined ? "" : "literal";
@@ -1543,39 +1550,147 @@ function bindingEditor(flow, index, step, key, param, mark) {
       options.append(field(label, choose));
     }
     if (mode.value === "output") {
-      const ids = [["", "选择前序步骤"], ...earlier.map(item => [item.id, item.id + " · " + blockTitle(item)])];
-      if (previous?.step && !earlier.some(item => item.id === previous.step)) ids.push([previous.step, previous.step + "（请调整顺序或重新绑定）"]);
-      const source = select(ids, previous?.step || "");
-      const outputs = [["json", "JSON 值或字段"]];
-      if (param.type === "string") outputs.unshift(["stdout", "标准输出"], ["stderr", "标准错误"]);
-      const stream = select(outputs, previous?.output || (param.type === "string" ? "stdout" : "json"));
-      const pathMode = select([["field", "顶层字段"], ["pointer", "JSON Pointer"]], previous?.pointer !== undefined ? "pointer" : "field");
-      const modeLabel = field("JSON 取值方式", pathMode);
-      const jsonField = input(previous?.pointer ?? previous?.field, "留空读取整个 JSON 标量");
-      const jsonLabel = field("JSON 字段或路径", jsonField);
-      const sync = () => {
-        modeLabel.hidden = jsonLabel.hidden = stream.value !== "json";
-        jsonField.placeholder = pathMode.value === "pointer" ? "如 /first/total" : "留空读取整个 JSON 标量";
-      };
-      const apply = () => {
-        sync();
-        if (!source.value) { assign(undefined); return; }
-        const value = { step: source.value, output: stream.value };
-        if (stream.value === "json" && jsonField.value !== "") value[pathMode.value] = jsonField.value;
-        assign(value);
-      };
-      source.addEventListener("change", apply);
-      stream.addEventListener("change", apply);
-      jsonField.addEventListener("input", apply);
-      pathMode.addEventListener("change", apply);
-      sync();
-      options.append(field("输出来自", source), field("输出类型", stream), modeLabel, jsonLabel);
+      options.append(stepOutputFields(earlier, previous, assign, trace, param.type === "string" ? "stdout" : "json"));
     }
   }
   mode.addEventListener("change", () => { assign(undefined); fields(); });
   fields();
   return node("div", "binding", node("div", "", node("code", "", key), node("span", "subtle", " · " + valueTypes[param.type])),
     field("数据来源", mode, "", !param.optional), options);
+}
+
+function sampleOutputChoices(raw) {
+  if (!raw) return [];
+  let value;
+  try { value = JSON.parse(raw); } catch { return []; }
+  const choices = [];
+  function visit(item, path, label, depth) {
+    if (choices.length >= 120) return;
+    if (path) choices.push([path, label]);
+    if (!item || typeof item !== "object" || depth >= 5) return;
+    const entries = Array.isArray(item) ? Object.entries(item.slice(0, 1)) : Object.entries(item);
+    for (const [key, child] of entries) {
+      if (choices.length >= 120) break;
+      const escaped = key.replaceAll("~", "~0").replaceAll("/", "~1");
+      visit(child, path + "/" + escaped, label ? label + " → " + key : key, depth + 1);
+    }
+  }
+  visit(value, "", "", 0);
+  return choices;
+}
+
+function stepOutputFields(steps, previous, assign, trace, defaultOutput, allowText = defaultOutput === "stdout") {
+  const ids = [["", "选择前序步骤"], ...steps.map(step => [step.id, step.id + " · " + blockTitle(step)])];
+  if (previous?.step && !steps.some(step => step.id === previous.step)) ids.push([previous.step, previous.step + "（请重新绑定）"]);
+  const source = select(ids, previous?.step || "");
+  const outputs = [["json", "JSON 值或字段"]];
+  if (allowText) outputs.unshift(["stdout", "标准输出"], ["stderr", "标准错误"]);
+  const stream = select(outputs, previous?.output || defaultOutput);
+  const pathMode = select([["field", "顶层字段"], ["pointer", "JSON Pointer"]], previous?.field !== undefined ? "field" : "pointer");
+  const modeLabel = field("JSON 取值方式", pathMode);
+  const path = input(previous?.pointer ?? previous?.field, "留空读取整个 JSON");
+  const pathLabel = field("JSON 字段或路径", path);
+  const sampleField = node("div");
+  const refreshSamples = () => {
+    const choices = sampleOutputChoices(trace.get(source.value)?.output);
+    sampleField.replaceChildren();
+    sampleField.hidden = stream.value !== "json" || !choices.length;
+    if (sampleField.hidden) return;
+    const sample = select([["", "选择本次试运行中的字段"], ...choices], pathMode.value === "pointer" ? path.value : "");
+    if (!sample.value) sample.value = "";
+    sample.addEventListener("change", () => {
+      if (!sample.value) return;
+      pathMode.value = "pointer";
+      path.value = sample.value;
+      apply();
+    });
+    sampleField.append(field("从试运行结果选字段", sample));
+  };
+  const apply = () => {
+    modeLabel.hidden = pathLabel.hidden = stream.value !== "json";
+    path.placeholder = pathMode.value === "pointer" ? "如 /first/USERID，留空取整个 JSON" : "填写顶层字段名";
+    refreshSamples();
+    if (!source.value) { assign(undefined); return; }
+    const binding = { step: source.value, output: stream.value };
+    if (stream.value === "json" && path.value !== "") binding[pathMode.value] = path.value;
+    assign(binding);
+  };
+  source.addEventListener("change", apply);
+  stream.addEventListener("change", apply);
+  path.addEventListener("input", apply);
+  pathMode.addEventListener("change", apply);
+  modeLabel.hidden = pathLabel.hidden = stream.value !== "json";
+  refreshSamples();
+  return node("div", "form-stack", field("输出来自", source), field("输出类型", stream), sampleField, modeLabel, pathLabel);
+}
+
+function editWorkflowOutput(flow, trace, mark) {
+  openDialog("最终输出", () => {
+    const rows = node("div", "form-stack");
+    const error = errorBox();
+    const readRows = new Map();
+    function addField(initial = {}) {
+      const name = input(initial.name, "如 person 或 roles");
+      const inputs = Object.keys(flow.inputs || {});
+      const variables = Object.keys(flow.variables || {});
+      const modes = [["step", "前序步骤输出"], ["text", "固定文本"], ["json", "固定 JSON"]];
+      if (inputs.length || initial.from?.input) modes.splice(1, 0, ["input", "工作流输入"]);
+      if (variables.length || initial.from?.variable) modes.splice(1, 0, ["variable", "工作流变量"]);
+      const selectedMode = initial.from?.input ? "input" : initial.from?.variable ? "variable"
+        : initial.from || !Object.hasOwn(initial, "value") ? "step" : typeof initial.value === "string" ? "text" : "json";
+      const mode = select(modes, selectedMode);
+      const options = node("div", "form-stack");
+      let from = initial.from?.step ? initial.from : undefined;
+      const inputName = select([["", "选择工作流输入"], ...inputs.map(key => [key, key])], initial.from?.input || "");
+      const variableName = select([["", "选择工作流变量"], ...variables.map(key => [key, key])], initial.from?.variable || "");
+      const text = input(typeof initial.value === "string" ? initial.value : "", "固定文本");
+      const value = textarea(Object.hasOwn(initial, "value") ? pretty(initial.value) : "null", "null", 3, "code");
+      const showSource = () => {
+        if (mode.value === "step") options.replaceChildren(stepOutputFields(flow.steps, from, binding => { from = binding; }, trace, "json", true));
+        else if (mode.value === "input") options.replaceChildren(field("工作流输入", inputName));
+        else if (mode.value === "variable") options.replaceChildren(field("工作流变量", variableName));
+        else options.replaceChildren(mode.value === "text" ? field("固定文本", text) : field("固定 JSON", value));
+      };
+      mode.addEventListener("change", showSource);
+      showSource();
+      const remove = button("删除字段", () => { readRows.delete(row); row.remove(); }, "small danger");
+      const row = node("section", "binding", node("div", "grid-two", field("输出字段名", name, "", true), field("值来源", mode)), options, remove);
+      rows.append(row);
+      readRows.set(row, () => {
+        const key = name.value.trim();
+        if (!key) throw new Error("请输入输出字段名。");
+        if (mode.value === "step") {
+          if (!flow.steps.some(step => step.id === from?.step)) throw new Error("请为「" + key + "」选择一个步骤。");
+          if (Object.hasOwn(from, "pointer") && !from.pointer.startsWith("/")) throw new Error("「" + key + "」的 JSON 路径需以 / 开头。");
+          return { name: key, from };
+        }
+        if (mode.value === "input" || mode.value === "variable") {
+          const source = mode.value === "input" ? inputName.value : variableName.value;
+          if (!source) throw new Error("请为「" + key + "」选取数据来源。");
+          return { name: key, from: { [mode.value]: source } };
+        }
+        if (mode.value === "text") return { name: key, value: text.value };
+        try { return { name: key, value: json(value.value) }; }
+        catch { throw new Error("「" + key + "」的固定 JSON 格式有误。"); }
+      });
+      return name;
+    }
+    for (const field of flow.output || []) addField(field);
+    const apply = button("应用输出设置", () => {
+      try {
+        const fields = [...readRows.values()].map(read => read());
+        if (new Set(fields.map(field => field.name)).size !== fields.length) throw new Error("输出字段名不能重复。");
+        if (fields.length) flow.output = fields;
+        else delete flow.output;
+        mark();
+        dialog.close();
+      } catch (err) { showError(error, err); }
+    }, "primary");
+    return node("div", "form-stack",
+      node("p", "caption", "添加字段即可组合各步骤的结果。先试运行一次，便可从样例结果中选取字段。留空时直接返回最后一步的结果。"),
+      rows, button("＋ 添加输出字段", () => addField().focus(), "small"), error,
+      node("div", "dialog-footer", button("取消", () => dialog.close()), apply));
+  }, true);
 }
 
 function renderClients() {
