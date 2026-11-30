@@ -96,6 +96,10 @@ with tempfile.TemporaryDirectory() as tmp:
     low = run("check_order", 2)
     assert json.loads(high["stdout"]) == {"normalized": "over_threshold"} and high["skippedSteps"] == ["small"], high
     assert json.loads(low["stdout"]) == {"normalized": "within_threshold"} and low["skippedSteps"] == ["large"], low
+    config["flows"].append({
+        "name": "return_order", "description": "Return the final MySQL query",
+        "steps": [{"id": "read", "tool": "read_order", "with": {"order_id": 1}}],
+    })
     # A published visual workflow is one MCP tool. A local-only query can
     # still be used as an internal step and stays out of the tool list.
     config["tools"][0]["localOnly"] = True
@@ -118,6 +122,24 @@ with tempfile.TemporaryDirectory() as tmp:
         response = mcp(2, "tools/call", {"_meta": meta, "name": "check_order", "arguments": {"order_id": 1}})
         assert not response["isError"], response
         assert json.loads(response["structuredContent"]["stdout"]) == {"normalized": "over_threshold"}, response
+        expected = {"rows": found["rows"], "row_count": found["row_count"]}
+
+        def query_result(request_id, params, expected):
+            response = mcp(request_id, "tools/call", params)
+            assert response["isError"] is False and "structuredContent" not in response, response
+            content, = response["content"]
+            assert content["type"] == "text" and json.loads(content["text"]) == expected, content
+
+        query_result(3, {"_meta": meta, "name": "return_order"}, expected)
+        config["tools"][0]["localOnly"] = False
+        path.write_text(json.dumps(config), encoding="utf-8")
+        query_result(4, {"_meta": meta, "name": "read_order", "arguments": {"order_id": 1}}, expected)
+        query_result(5, {"_meta": meta, "name": "read_order", "arguments": {"order_id": 999}}, {"rows": [], "row_count": 0})
+        legacy = mcp(6, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
+        assert legacy["protocolVersion"] == "2025-11-25"
+        process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        process.stdin.flush()
+        query_result(7, {"name": "read_order", "arguments": {"order_id": 1}}, expected)
     finally:
         process.stdin.close()
         process.wait(timeout=10)
@@ -149,4 +171,4 @@ with tempfile.TemporaryDirectory() as tmp:
     result = subprocess.run([exe, "--config", str(path), "run", "read_order"], capture_output=True, text=True, timeout=20)
     assert result.returncode != 0 and json.loads(result.stdout)["error"]
 
-print("Real MySQL: prepared queries, optional bindings, configurable result limits, flow conditions, and read-only enforcement passed.")
+print("Real MySQL: prepared queries, optional bindings, configurable limits, compact MCP results, flow conditions, and read-only enforcement passed.")

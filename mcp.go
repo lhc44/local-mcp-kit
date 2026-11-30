@@ -384,7 +384,7 @@ func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, 
 			s.finishTrace(trace, "cancelled", nil, nil)
 			return
 		}
-		serialized, err := json.Marshal(result)
+		serialized, err := mcpToolText(result)
 		if err != nil {
 			s.replyError(trace, id, -32603, fmt.Sprintf("Encode result: %v", err))
 			return
@@ -393,9 +393,25 @@ func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, 
 			"content": []map[string]string{{"type": "text", "text": string(serialized)}},
 			"isError": result.Error != "",
 		}
-		if structured {
+		if structured && !result.mysqlQuery {
 			reply["structuredContent"] = result
 		}
 		s.reply(trace, id, complete(modern, reply), nil)
 	}()
+}
+
+func mcpToolText(result Result) ([]byte, error) {
+	if !result.mysqlQuery {
+		return json.Marshal(result)
+	}
+	// Keep the query's local shape for workflow bindings. Publish just one
+	// copy of the rows in the text content supported by all protocol versions.
+	var query struct {
+		RowCount int             `json:"row_count"`
+		Rows     json.RawMessage `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(result.Stdout), &query); err != nil {
+		return nil, err
+	}
+	return json.Marshal(query)
 }

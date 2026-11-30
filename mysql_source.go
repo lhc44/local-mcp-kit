@@ -255,7 +255,7 @@ func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLC
 	if err != nil {
 		return failure(err)
 	}
-	return Result{Stdout: string(result), ExitCode: 0}
+	return Result{Stdout: string(result), ExitCode: 0, mysqlQuery: true}
 }
 
 func mysqlRows(rows *sql.Rows, maxRows, maxBytes int) ([]byte, error) {

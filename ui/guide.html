@@ -97,6 +97,7 @@ json
       <p>上例需要一个整数入参 <code>order_id</code>，在 SQL 参数顺序中填 <code>order_id</code>。查询使用只读事务。</p>
       <p>选填参数省略且没有默认值时，SQL 绑定值为 <code>NULL</code>。如需在省略时查询所有订单，可改用 <code>WHERE (? IS NULL OR id = ?)</code>，并在参数顺序中填 <code>order_id, order_id</code>。</p>
       <p>查询的「高级选项」可设置行数和结果字节上限。留空时分别为 200 行和 65,536 字节，各填 <code>0</code> 即可关闭。SQL 自带的 <code>LIMIT</code> 仍然生效。</p>
+      <p>通过 MCP 调用查询时，成功响应只传一份查询结果，包含 <code>rows</code> 和 <code>row_count</code>。客户端取首行可读 <code>rows[0]</code>，工作流内部可用 <code>/first</code>。</p>
     </section>
     <section class="panel panel-pad form-stack" id="loop">
       <h2>用积木安排步骤和变量</h2>
