@@ -344,13 +344,37 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             assert Path(checked["cwd"]).resolve() == path.parent.resolve()
 
             preview_tool = {
-                "name": "test_preview", "description": "Preview quoting", "kind": "cli",
+                "name": "Test.Preview-v2", "description": "Preview quoting", "kind": "cli",
                 "target": str(EXE), "localOnly": True,
                 "inputs": {"text": {"type": "string"}}, "args": ["demo", "normalize", "{{input.text}}"],
             }
             imported = dashboard_call("/api/validate-tool", "POST", preview_tool)
             assert imported == preview_tool
+            workflow = {
+                "name": "Query.Summary-v2", "description": "Format the result from a tool", "localOnly": True,
+                "inputs": {"text": {"type": "string"}},
+                "steps": [{"id": "read", "tool": sample["tools"][0]["name"], "with": {"text": {"input": "text"}}}],
+                "output": [{"name": "result", "from": {"step": "read", "output": "json", "pointer": "/normalized"}}],
+            }
+            assert dashboard_call("/api/validate-flow", "POST", {"flow": workflow}) == workflow
+            replacement = sample["flows"][0]
+            assert dashboard_call("/api/validate-flow", "POST", {"flow": replacement, "replace": replacement["name"]}) == replacement
+            for invalid_flow in (
+                {"flow": {**workflow, "name": "查询工作流"}},
+                {"flow": replacement},
+                {"flow": workflow, "replace": replacement["name"]},
+                {"flow": {**workflow, "steps": [{"id": "read", "tool": "Missing.Tool"}]}},
+            ):
+                try:
+                    dashboard_call("/api/validate-flow", "POST", invalid_flow)
+                except urllib.error.HTTPError as error:
+                    assert error.code == 422, error
+                else:
+                    raise AssertionError("invalid workflow draft was accepted")
             assert dashboard_call("/api/catalog")["revision"] == saved["revision"]
+            draft_config = {**saved["config"], "flows": [*saved["config"]["flows"], workflow]}
+            result = dashboard_call("/api/run", "POST", {"config": draft_config, "name": workflow["name"], "arguments": {"text": "中文   结果"}})
+            assert json.loads(result["result"]["stdout"]) == {"result": "中文 结果"}, result
             actual = 'one "two" C:\\somewhere\\'
             preview = dashboard_call("/api/command-preview", "POST", {
                 "tool": preview_tool, "arguments": {"text": actual},

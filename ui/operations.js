@@ -36,7 +36,6 @@ function entrySettings(entry, isFlow) {
   openDialog(entryTitle(entry) + " · 分组与发布", () => {
     const group = input(entry.group || "", "如 订单、开发工具");
     const tags = input((entry.tags || []).join(", "), "多个标签用逗号分隔");
-    const title = input(entry.title, "可填写中文名称");
     const local = input("", "", "checkbox");
     local.checked = Boolean(entry.localOnly);
     const saveDetails = input("", "", "checkbox");
@@ -46,7 +45,7 @@ function entrySettings(entry, isFlow) {
     const commit = button("保存设置", async () => {
       commit.disabled = true;
       try {
-        const updated = { ...entry, title: title.value.trim(), group: group.value.trim(),
+        const updated = { ...entry, group: group.value.trim(),
           tags: [...new Set(tags.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))],
           localOnly: local.checked, saveDetails: saveDetails.checked };
         if (isFlow) {
@@ -63,7 +62,6 @@ function entrySettings(entry, isFlow) {
       }
     }, "primary");
     return node("div", "form-stack",
-      field("显示名称", title, "支持中文。调用标识仍为 " + entry.name + "。"),
       node("div", "grid-two", field("分组", group), field("标签", tags)),
       node("label", "actions", local, "仅本机使用，从 MCP 清单与调用入口隐藏"),
       isFlow && node("p", "caption", "发布后，MCP 客户端用工作流标识调用整个流程。流程内部仍可使用已设为「仅本机」的工具。"),
@@ -151,36 +149,24 @@ function exportWorkflowPack(entry) {
 }
 
 function workflowPacks() {
-  openDialog("工作流包", () => {
+  openDialog("导入工作流包", () => {
     const files = input("", "", "file");
     files.accept = ".json,application/json";
     const error = errorBox();
-    const preview = async source => {
+    files.addEventListener("change", async () => {
       showError(error);
+      const file = files.files[0];
+      if (!file) return;
       try {
-        let pack;
-        if (source) {
-          pack = await api("packs/sample" + (source === "mysql" ? "?source=mysql" : ""));
-        } else {
-          const file = files.files[0];
-          if (!file) return;
-          if (file.size > 20 * 1024 * 1024) throw new Error("工作流包不能超过 20 MiB。");
-          pack = json(await file.text());
-        }
-        await previewWorkflowPack(pack);
+        if (file.size > 20 * 1024 * 1024) throw new Error("工作流包不能超过 20 MiB。");
+        await previewWorkflowPack(json(await file.text()));
       } catch (err) {
         showError(error, localError(err));
+      } finally {
+        files.value = "";
       }
-    };
-    files.addEventListener("change", () => void preview(""));
-    return node("div", "form-stack",
-      field("导入 .mcpkit.json 文件", files),
-      node("div", "context-row", node("div", "", node("strong", "", "离线订单对账"),
-        node("p", "", "用自带账本试跑，结果包含一笔金额差异和一笔缺失订单。")),
-        button("预览离线示例", () => preview("offline"), "small")),
-      node("div", "context-row", node("div", "", node("strong", "", "MySQL 订单对账"),
-        node("p", "", "使用现有本机连接，查询 orders 表。")),
-        button("预览 MySQL 版", () => preview("mysql"), "small")), error);
+    });
+    return node("div", "form-stack", field("选择 .mcpkit.json 文件", files), error);
   });
 }
 

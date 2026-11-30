@@ -39,6 +39,9 @@ func validateContexts(prompts []Prompt, resources []Resource) error {
 	}
 	promptNames := make(map[string]bool)
 	for _, prompt := range prompts {
+		if !namePattern.MatchString(prompt.Name) {
+			return fmt.Errorf("invalid prompt name %q", prompt.Name)
+		}
 		if err := validateEntry(prompt.Name, prompt.Description, nil, promptNames); err != nil {
 			return fmt.Errorf("prompt: %w", err)
 		}
@@ -61,6 +64,9 @@ func validateContexts(prompts []Prompt, resources []Resource) error {
 	}
 	resourceNames := make(map[string]bool)
 	for _, resource := range resources {
+		if !namePattern.MatchString(resource.Name) {
+			return fmt.Errorf("invalid resource name %q", resource.Name)
+		}
 		if err := validateEntry(resource.Name, resource.Description, nil, resourceNames); err != nil {
 			return fmt.Errorf("resource: %w", err)
 		}

@@ -158,6 +158,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST /api/check-tool", d.checkTool)
 	mux.HandleFunc("POST /api/command-preview", d.previewCommand)
 	mux.HandleFunc("POST /api/validate-tool", d.validateTool)
+	mux.HandleFunc("POST /api/validate-flow", d.validateFlow)
 	mux.HandleFunc("GET /api/executables", d.executables)
 	mux.HandleFunc("GET /api/settings", d.settings)
 	mux.HandleFunc("PUT /api/settings", d.settings)
@@ -284,6 +285,43 @@ func (d *dashboard) putCatalog(w http.ResponseWriter, r *http.Request) {
 	default:
 		dashboardJSON(w, http.StatusOK, d.snapshot(input.Config))
 	}
+}
+
+func (d *dashboard) validateFlow(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Flow    Flow   `json:"flow"`
+		Replace string `json:"replace,omitempty"`
+	}
+	if err := dashboardDecode(w, r, &input); err != nil {
+		dashboardError(w, http.StatusBadRequest, err)
+		return
+	}
+	cfg, err := loadConfig(d.path, true)
+	if err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	if input.Replace == "" {
+		cfg.Flows = append(cfg.Flows, input.Flow)
+	} else {
+		found := false
+		for index, flow := range cfg.Flows {
+			if flow.Name == input.Replace && input.Flow.Name == input.Replace {
+				cfg.Flows[index] = input.Flow
+				found = true
+				break
+			}
+		}
+		if !found {
+			dashboardError(w, http.StatusUnprocessableEntity, errors.New("导入的工作流名称须与当前编辑的工作流相同。"))
+			return
+		}
+	}
+	if err := cfg.validate(); err != nil {
+		dashboardError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	dashboardJSON(w, http.StatusOK, input.Flow)
 }
 
 func (d *dashboard) clients(w http.ResponseWriter, r *http.Request) {

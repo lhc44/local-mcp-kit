@@ -8,6 +8,8 @@ const titles = { tools: "工具库", connections: "开发连接", flows: "可视
 const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: "MySQL", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
+const validToolName = /^[A-Za-z0-9_.-]{1,128}$/;
+const toolNameHelp = "1–128 个英文字母、数字、下划线、短横线或点，区分大小写。";
 const launch = new URLSearchParams(location.hash.slice(1));
 const fragment = launch.get("key");
 const nativeWorkbench = launch.get("desktop") === "1";
@@ -223,7 +225,7 @@ function confirmAction(title, message, accept, destructive = true) {
 }
 
 function entryTitle(entry) {
-  return entry.title?.trim() || entry.name;
+  return entry.name;
 }
 
 function allowNavigation() {
@@ -307,7 +309,6 @@ function toolCard(entry, isFlow = false) {
   ].map((value, i) => !i ? value : value ? value + (i === 1 ? " 个模板" : " 个资源") : "").filter(Boolean).join(" · ");
   return node("article", "panel tool-card",
     node("div", "tool-identity", node("h2", "", entryTitle(entry)),
-      entry.title && entry.title !== entry.name && node("code", "caption", entry.name),
       node("span", "tag " + type, kindNames[type])),
     node("div", "tool-details", node("p", "", entry.description), node("small", "caption",
       [details, entry.group, ...(entry.tags || []), entry.localOnly ? "仅本机" : "已发布"].filter(Boolean).join(" · "))),
@@ -430,15 +431,8 @@ function nextAvailableName(base, used) {
   }
 }
 
-function workflowNameFromTitle(title, used) {
-  let base = title.normalize("NFKC").toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "");
-  if (!base) base = "workflow";
-  else if (!/^[a-z]/.test(base)) base = "workflow_" + base;
-  return nextAvailableName(base.slice(0, 64), used);
-}
-
 function checkIdentity(name, description) {
-  if (!validName.test(name)) throw new Error("名称需以小写字母开头，可包含数字、下划线或连字符。");
+  if (!validToolName.test(name)) throw new Error("名称格式有误。" + toolNameHelp);
   if (!description.trim()) throw new Error("请输入工具或工作流说明。");
 }
 
@@ -476,7 +470,6 @@ function editTool(original, preset) {
     const source = original || preset || {};
     const name = input(source.name, "如 normalize_text");
     name.readOnly = Boolean(original);
-    const displayName = input(source.title, "如 整理发票文件");
     const description = input(source.description, "如 整理文本中的空白");
     const type = select(commandModes, source.shell || source.kind || state.preferences?.defaultMode || "cli");
     const target = input(source.target);
@@ -568,7 +561,6 @@ function editTool(original, preset) {
       if (!Array.isArray(argumentList) || argumentList.some(value => typeof value !== "string")) throw new Error("命令行参数需为字符串数组。");
       const tool = { name: requireIdentity ? toolName : "command_preview",
         description: requireIdentity ? description.value.trim() : "命令预览",
-        title: displayName.value.trim(),
         kind: shell ? "cli" : type.value,
         target: target.value.trim(), args: argumentList, inputs: parameters.read() };
       if (shell) Object.assign(tool, { shell: type.value, command: command.value });
@@ -615,8 +607,7 @@ function editTool(original, preset) {
       }
     }, "primary");
     const form = node("div", "form-stack panel panel-pad",
-      node("div", "grid-two", field("工具标识", name, "供 MCP 调用，例如 normalize_text。", true),
-        field("显示名称", displayName, "支持中文，留空时显示工具标识。")),
+      field("工具名称", name, toolNameHelp, true),
       field("工具说明", description, "", true), field("启动方式", type, "", true), targetField, commandField, argField,
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       advanced,
@@ -871,25 +862,24 @@ function renderFlows() {
   const flows = state.config.flows;
   const create = () => editFlow(null);
   const head = heading("可视化编排", "把多个步骤编成一个工具。保存后，MCP 客户端可以用工作流标识调用整个流程。",
-    button("工作流包", workflowPacks),
-    button("管理全部模板与资源", () => openContextCatalog("flows")),
-    flows.length ? button("载入示例", loadSample) : null, button("＋ 新建工作流", create, "primary"));
-  const failure = errorBox();
-  failure.id = "sample-error";
+    button("导入工作流包", workflowPacks),
+    button("AI 提示词与 JSON 导入", () => importAgentWorkflow(), "small"),
+    button("管理全部模板与资源", () => openContextCatalog("flows")), button("＋ 新建工作流", create, "primary"));
   if (!flows.length) {
-    content.replaceChildren(head, empty("⌘", "还没有工作流", "选择已注册的工具安排执行顺序，或载入示例查看如何传递输出。",
-      button("新建工作流", create, "primary"), button("载入示例", loadSample)), failure);
+    content.replaceChildren(head, empty("⌘", "还没有工作流", "将工具按顺序编排，再设置工作流的输入和输出。",
+      button("新建工作流", create, "primary")));
     return;
   }
-  content.replaceChildren(head, ...entrySearch(flows, true), failure);
+  content.replaceChildren(head, ...entrySearch(flows, true));
 }
 
-function editFlow(original) {
+function editFlow(original, preset) {
+  if (dialog.open) dialog.close();
   state.page = "flows";
   state.editor = {
     before: original?.name,
-    flow: copy(original || { name: "", description: "", inputs: {}, steps: [] }),
-    selected: 0, dirty: false, mode: "blocks",
+    flow: copy(preset || original || { name: "", description: "", inputs: {}, steps: [] }),
+    selected: 0, dirty: Boolean(preset), mode: "blocks",
   };
   render();
 }
@@ -897,14 +887,10 @@ function editFlow(original) {
 function renderFlowEditor() {
   const editor = state.editor;
   const flow = editor.flow;
-  const title = input(flow.title || flow.name, "如 查询人员与角色");
-  const name = input(flow.name);
+  const name = input(flow.name, "如 Query.PersonRoles");
   name.readOnly = Boolean(editor.before);
   const usedNames = () => new Set([...state.config.tools, ...state.config.flows]
     .map(entry => entry.name).filter(key => key !== editor.before));
-  const refreshNamePreview = () => { name.placeholder = workflowNameFromTitle(title.value, usedNames()); };
-  refreshNamePreview();
-  title.addEventListener("input", refreshNamePreview);
   const description = input(flow.description, "说明工作流的用途");
   const timeout = input(flow.timeoutSeconds || "", "默认 120", "number");
   const example = textarea(flow.example ? pretty(flow.example) : "", '{"text":"示例文本"}', 3, "code");
@@ -950,8 +936,7 @@ function renderFlowEditor() {
 
 
   function update() {
-    flow.title = title.value.trim();
-    flow.name = name.value.trim() || workflowNameFromTitle(flow.title, usedNames());
+    flow.name = name.value.trim();
     flow.description = description.value.trim();
     flow.inputs = params.read();
     if (timeout.value) flow.timeoutSeconds = Number(timeout.value);
@@ -967,7 +952,7 @@ function renderFlowEditor() {
       showError(errors, err);
     }
   }
-  [title, name, description, timeout, example].forEach(control => control.addEventListener("input", mark));
+  [name, description, timeout, example].forEach(control => control.addEventListener("input", mark));
   params.element.addEventListener("change", refreshInspector);
 
   function choose(index) {
@@ -1312,12 +1297,12 @@ function renderFlowEditor() {
   const build = () => {
     if (!checkRequired(metadata)) return null;
     update();
-    if (!validName.test(flow.name)) {
-      reportFieldError(name, "调用标识需以小写字母开头，可包含数字、下划线或连字符，最多 64 位。");
+    if (!validToolName.test(flow.name)) {
+      reportFieldError(name, "工作流名称格式有误。" + toolNameHelp);
       return null;
     }
     if (usedNames().has(flow.name)) {
-      reportFieldError(name, "此调用标识已被使用，请修改或留空自动生成。");
+      reportFieldError(name, "此名称已被工具或工作流使用，请填写另一名称。");
       return null;
     }
     if (example.value.trim()) flow.example = json(example.value);
@@ -1373,11 +1358,9 @@ function renderFlowEditor() {
   const metadata = node("details", "panel flow-header",
     node("summary", "", "工作流设置"),
     node("div", "form-stack flow-metadata",
-      node("div", "grid-two", field("工作流名称", title, "支持中文，也可以用英文单词、空格和大小写。", true),
-        field("工作流说明", description, "", true)),
-      inputSettings,
-      node("details", "", node("summary", "", "高级设置"),
-        node("div", "grid-two", field("MCP 调用标识", name, "留空时自动生成。"), field("总超时秒数", timeout)))));
+      node("div", "grid-three", field("工作流名称", name, toolNameHelp, true),
+        field("工作流说明", description, "", true), field("总超时秒数", timeout)),
+      inputSettings));
   metadata.open = !editor.before;
   const arrange = button("自动排列", () => {
     flow.steps.forEach(step => delete step.position);
@@ -1395,8 +1378,17 @@ function renderFlowEditor() {
       editWorkflowOutput(flow, trace, mark);
     } catch (err) { showError(errors, err); }
   }, "small");
+  const ai = button("AI 编辑 / 导入", () => {
+    try {
+      update();
+      const current = { ...flow };
+      if (example.value.trim()) current.example = json(example.value);
+      else delete current.example;
+      importAgentWorkflow(current, editor.before);
+    } catch (err) { showError(errors, err); }
+  }, "small");
   const editorHeading = heading(editor.before ? entryTitle(flow) : "新建工作流", "",
-    button("返回列表", () => page("flows")), output, run, saveFlow);
+    button("返回列表", () => page("flows")), ai, output, run, saveFlow);
   content.replaceChildren(editorHeading, metadata, errors,
     node("div", "editor-split", palette, node("section", "panel flow-desk",
       node("div", "desk-toolbar", viewControls, arrange), flowView), inspector));
@@ -1701,6 +1693,7 @@ function editWorkflowOutput(flow, trace, mark) {
     const rows = node("div", "form-stack");
     const error = errorBox();
     const readRows = new Map();
+    const mode = select([["last", "返回最后一步"], ["custom", "自定义 JSON"]], flow.output?.length ? "custom" : "last");
     function addField(initial = {}) {
       const name = input(initial.name, "如 person 或 roles");
       const inputs = Object.keys(flow.inputs || {});
@@ -1750,7 +1743,8 @@ function editWorkflowOutput(flow, trace, mark) {
     for (const field of flow.output || []) addField(field);
     const apply = button("应用输出设置", () => {
       try {
-        const fields = [...readRows.values()].map(read => read());
+        const fields = mode.value === "custom" ? [...readRows.values()].map(read => read()) : [];
+        if (mode.value === "custom" && !fields.length) throw new Error("请至少添加一个输出字段。");
         if (new Set(fields.map(field => field.name)).size !== fields.length) throw new Error("输出字段名不能重复。");
         if (fields.length) flow.output = fields;
         else delete flow.output;
@@ -1758,9 +1752,14 @@ function editWorkflowOutput(flow, trace, mark) {
         dialog.close();
       } catch (err) { showError(error, err); }
     }, "primary");
+    const custom = node("div", "form-stack",
+      node("p", "caption", "给每个返回字段起名，再选择数据来源。试运行后，可从样例中直接点选字段。"),
+      rows, button("＋ 添加输出字段", () => addField().focus(), "small"));
+    const syncMode = () => { custom.hidden = mode.value !== "custom"; };
+    mode.addEventListener("change", syncMode);
+    syncMode();
     return node("div", "form-stack",
-      node("p", "caption", "添加字段即可组合各步骤的结果。先试运行一次，便可从样例结果中选取字段。留空时直接返回最后一步的结果。"),
-      rows, button("＋ 添加输出字段", () => addField().focus(), "small"), error,
+      field("返回方式", mode), custom, error,
       node("div", "dialog-footer", button("取消", () => dialog.close()), apply));
   }, true);
 }
@@ -2018,7 +2017,7 @@ function editContext(key, original, owner) {
         const item = tools.find(tool => tool.name === target.value);
         if (!item) return;
         if (text.value.trim() && !(await confirmAction("替换模板正文？", "将根据选中的工具重新生成模板。", "替换"))) return;
-        if (!name.value) name.value = item.name;
+        if (!name.value && validName.test(item.name)) name.value = item.name;
         if (!description.value) description.value = item.description;
         const parameters = Object.keys(item.inputs || {}).map(arg => arg + " = {{input." + arg + "}}");
         text.value = "请调用关联的工具完成此请求，并返回工具结果。" +
@@ -2033,7 +2032,8 @@ function editContext(key, original, owner) {
       showError(error);
       try {
         const label = name.value.trim();
-        checkIdentity(label, description.value);
+        if (!validName.test(label)) throw new Error("模板或资源名称需以小写字母开头，可包含数字、下划线或短横线。");
+        if (!description.value.trim()) throw new Error("请输入说明。");
         const entry = { name: label, description: description.value.trim() };
         if (resource) {
           entry.mimeType = mime.value || original?.mimeType || "text/plain";
@@ -2106,7 +2106,7 @@ function openPalette() {
       const query = search.value.toLowerCase().trim().replace(/^\//, "");
       filtered = tools.filter(([tool]) => [tool.name, tool.title, tool.description].join(" ").toLowerCase().includes(query));
       matches.replaceChildren(...(filtered.length ? filtered.map(([tool, label]) =>
-        button((tool.title ? entryTitle(tool) + " · " : "") + "/" + tool.name + " · " + label, () => tryRun(state.config, tool))) : [node("p", "", "没有匹配的命令。")]));
+        button("/" + tool.name + " · " + label, () => tryRun(state.config, tool))) : [node("p", "", "没有匹配的命令。")]));
     };
     search.addEventListener("input", draw);
     search.addEventListener("keydown", ev => {
@@ -2257,7 +2257,6 @@ function editQuery(original, connectionName, preset) {
     const source = original || preset || {};
     const name = input(source.name, "如 query_order");
     name.readOnly = Boolean(original);
-    const displayName = input(source.title, "如 按订单查金额");
     const description = input(source.description, "如 按订单号查金额");
     const connection = select(connections.map(c => [c.name, c.name]), source.connection || connectionName || connections[0].name);
     const sql = textarea(source.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
@@ -2272,7 +2271,7 @@ function editQuery(original, connectionName, preset) {
     const build = () => {
       const toolName = name.value.trim();
       checkIdentity(toolName, description.value);
-      const query = { name: toolName, title: displayName.value.trim(), kind: "mysql", description: description.value.trim(), connection: connection.value,
+      const query = { name: toolName, kind: "mysql", description: description.value.trim(), connection: connection.value,
         sql: sql.value, inputs: parameters.read(), bind: order.value.split(",").map(v => v.trim()).filter(Boolean) };
       if (timeout.value) query.timeoutSeconds = Number(timeout.value);
       for (const [key, control, label] of [["maxRows", maxRows, "返回行数上限"], ["maxResultBytes", maxBytes, "结果大小上限"]]) {
@@ -2313,8 +2312,7 @@ function editQuery(original, connectionName, preset) {
       }
     }, "primary");
     const form = node("section", "panel panel-pad form-stack query-tool-form",
-      node("div", "grid-three", field("工具标识", name, "供 MCP 调用。", true),
-        field("显示名称", displayName, "支持中文。"), field("连接", connection, "", true)),
+      node("div", "grid-two", field("工具名称", name, toolNameHelp, true), field("连接", connection, "", true)),
       field("工具说明", description, "", true),
       field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
