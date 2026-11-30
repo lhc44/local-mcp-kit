@@ -142,7 +142,7 @@ function commandPreviewPane() {
 
 const agentToolExample = {
   name: "git_status", description: "查看指定本地 Git 仓库的工作区状态",
-  kind: "cli", target: "git", localOnly: true,
+  kind: "cli", target: "git",
   inputs: { folder: { type: "string", description: "本地仓库目录的完整路径" } },
   args: ["-C", "{{input.folder}}", "status", "--short"], timeoutSeconds: 15,
 };
@@ -153,13 +153,13 @@ ${JSON.stringify(agentToolExample, null, 2)}
 - 必填 name、description、kind。有可执行程序或脚本时填写 target。name 使用 1–128 个英文字母、数字、下划线、短横线或点，区分大小写。
 - kind 可选 cli、python、jar。args 为字符串数组，每个元素是一个独立的参数。输入类型可选 string、integer、number、boolean，用 {{input.参数名}} 引用 inputs 中声明的值。参数默认为必填。选填时加 "optional": true，可设置同类型的 "default"。省略没有默认值的选填参数时，占位符展开为空字符串。
 - 优先使用可执行程序及独立参数。Shell 内置命令或管道可用 kind: "cli"、shell: "cmd"、"powershell" 或 "pwsh"，将固定文本填入 command，省略 args。CMD 仅支持单行。输入值可通过 stdin 模板交给能读取标准输入的程序。
-- 可选字段 runtime（Python 或 Java 解释器）、cwd、stdin、timeoutSeconds、encoding、group、tags、localOnly。请保持 localOnly: true，并在 description 说明工具用途。使用可查找的程序名称或我提供的路径。不要填入敏感凭据。
+- 可选字段 runtime（Python 或 Java 解释器）、cwd、stdin、timeoutSeconds、encoding、group、tags、localOnly。默认发布到 MCP，明确要求仅本机时加 localOnly: true。用 description 说明工具用途。使用可查找的程序名称或我提供的路径。不要填入敏感凭据。
 需求：在这里写我想创建什么工具。`;
 
 function mysqlAgentExample(connection) {
   return {
     name: "mysql_echo", description: "连接数据库并返回传入的文本",
-    kind: "mysql", connection: connection || "", localOnly: true,
+    kind: "mysql", connection: connection || "",
     inputs: { text: { type: "string", description: "要返回的文本" } },
     sql: "SELECT ? AS sample_text", bind: ["text"], timeoutSeconds: 20,
   };
@@ -173,7 +173,7 @@ ${pretty(mysqlAgentExample(connection))}
 - kind 必须为 "mysql"。name 使用 1–128 个英文字母、数字、下划线、短横线或点，区分大小写。
 - 只写一条返回结果的 SELECT 或 WITH ... SELECT，使用我提供的表名和列名。按我的需求决定 LIMIT。应用默认限制为 200 行、65536 字节。可以通过 maxRows、maxResultBytes 分别设置上限，值为 0 时关闭相应上限。
 - 使用 ? 作为运行时值的占位符。按 SQL 中 ? 的出现顺序列出 bind，重复用到的参数名重复填写。inputs 声明所有参数，类型为 string、integer、number 或 boolean。选填参数加 "optional": true，可设置同类型的 "default"。省略且没有默认值时绑定为 SQL NULL，例如 WHERE (? IS NULL OR id = ?) 对应 bind: ["order_id", "order_id"]。
-- connection 只填已保存的连接标识，可以留空由我导入时选择。保持 localOnly 为 true。无需主机、账号、密码或其他凭据。
+- connection 只填已保存的连接标识，可以留空由我导入时选择。默认发布到 MCP，明确要求仅本机时加 localOnly: true。无需主机、账号、密码或其他凭据。
 - 如果缺少关键表结构，列出缺失项，等我补齐后再生成。
 
 表结构：粘贴有关表的建表语句，或表名、列名、类型与关联关系。
@@ -249,7 +249,7 @@ function importAgentTool() {
           }
           source.connection = connection.value;
         }
-        const tool = await api("validate-tool", "POST", { ...source, localOnly: true });
+        const tool = await api("validate-tool", "POST", source);
         if (!raw.isConnected || !dialog.open) return;
         if (tool.kind === "mysql") editQuery(null, tool.connection, tool);
         else editTool(null, tool);
@@ -335,7 +335,7 @@ function importAgentWorkflow(current, replace) {
       try {
         const flow = parseAgentJSON(raw.value, "工作流");
         delete flow.title;
-        flow.localOnly = replace ? Boolean(current.localOnly) : true;
+        if (replace) flow.localOnly = Boolean(current.localOnly);
         if (current) {
           for (const key of ["group", "tags", "resources", "saveDetails"]) {
             if (Object.hasOwn(current, key)) flow[key] = current[key];

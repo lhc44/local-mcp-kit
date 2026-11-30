@@ -44,13 +44,16 @@ class Client:
             encoding="utf-8",
         )
         self.replies = queue.Queue()
+        self.notifications = queue.Queue()
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
         return self
 
     def read(self):
         for line in self.process.stdout:
-            self.replies.put(json.loads(line))
+            message = json.loads(line)
+            target = self.notifications if "method" in message and "id" not in message else self.replies
+            target.put(message)
 
     def __exit__(self, *_):
         self.process.stdin.close()
@@ -285,6 +288,35 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         assert c_prompt["resultType"] == "complete" and c_prompt["messages"][0]["content"]["text"] == "Count 中文"
         assert c.request(21, "resources/read", {"_meta": META, "uri": uri})["result"]["resultType"] == "complete"
         assert c.request(22, "resources/read", {"_meta": META, "uri": "file:///unregistered.txt"})["error"]["code"] == -32602
+
+    with Client() as legacy, Client() as modern:
+        capability = legacy.request(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                    "clientInfo": {"name": "smoke", "version": "1"}})["result"]["capabilities"]
+        assert capability["tools"]["listChanged"] is True
+        legacy.send("notifications/initialized")
+        legacy.request(2, "ping")
+        modern.send("subscriptions/listen", {"_meta": META,
+                    "notifications": {"toolsListChanged": True, "promptsListChanged": True}}, id="watch")
+        ack = modern.notifications.get(timeout=8)
+        subscription = {"io.modelcontextprotocol/subscriptionId": "watch"}
+        assert ack == {"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+                       "params": {"_meta": subscription, "notifications": {"toolsListChanged": True}}}, ack
+        change = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+        run("add", "refresh_probe", "--description", "Added while connected", "--", EXE, "version")
+        assert legacy.notifications.get(timeout=8) == change
+        assert modern.notifications.get(timeout=8) == {**change, "params": {"_meta": subscription}}
+        tools_now = modern.request(3, "tools/list", {"_meta": META})["result"]["tools"]
+        assert any(tool["name"] == "refresh_probe" for tool in tools_now)
+        modern.send("notifications/cancelled", {"requestId": "watch"})
+        modern.request(4, "ping", {"_meta": META})
+        run("remove", "refresh_probe")
+        assert legacy.notifications.get(timeout=8) == change
+        try:
+            unexpected = modern.notifications.get(timeout=1.1)
+        except queue.Empty:
+            pass
+        else:
+            raise AssertionError(f"Cancelled subscription delivered a change: {unexpected}")
 
     stats = json.loads(run("stats"))
     assert stats["items"]["text_pipeline"]["succeeded"] == 3

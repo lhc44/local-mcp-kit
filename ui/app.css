@@ -318,3 +318,17 @@ kbd { font-family: var(--mono); color: var(--accent); border: 1px solid var(--li
 .mcp-log-controls .field { min-width: min(100%, 248px); }
 .mcp-log-filters { margin-block: 14px; }
 #content[data-view="mcp-log"] article { overflow-wrap: anywhere; }
+
+.sample-picker { padding: 8px 0; }
+.sample-picker-list { max-height: 240px; overflow: auto; scrollbar-width: thin; border: 1px solid var(--line); border-radius: 8px; }
+.sample-option { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, .6fr); gap: 9px; align-items: center; padding: 6px 10px; }
+.sample-option + .sample-option { border-top: 1px solid var(--line); }
+.sample-option span, .sample-option small { overflow-wrap: anywhere; }
+.sample-option:has(input:checked) { background: var(--soft); }
+.output-editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(245px, .85fr); gap: 14px; align-items: start; }
+.output-field-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+.output-field-row > small { overflow-wrap: anywhere; }
+.output-json-preview { max-height: 350px; overflow: auto; }
+@media (max-width: 850px) {
+  .output-editor-layout { grid-template-columns: 1fr; }
+}

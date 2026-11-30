@@ -258,7 +258,7 @@ async function previewWorkflowPack(pack) {
 
 const runStatus = { success: "成功", failed: "失败", skipped: "跳过", cancelled: "取消" };
 
-function traceStep(step, locate) {
+function traceStep(step, locate, next) {
   const detail = node("details", "trace-step", node("summary", "",
     node("code", "", step.id), node("span", "", [runStatus[step.status] || step.status || "状态未知",
       Number.isFinite(step.elapsedMs) ? step.elapsedMs + " ms" : ""].filter(Boolean).join(" · "))));
@@ -269,7 +269,9 @@ function traceStep(step, locate) {
     step.variable ? node("pre", "", "$" + step.variable + "  " + (step.before ?? "未记录") + " → " + (step.after ?? "未记录")) : "",
     step.output ? node("pre", "", "输出\n" + step.output) : "",
     step.errorOutput ? node("pre", "", "标准错误\n" + step.errorOutput) : "",
-    locate && button("定位积木", () => { dialog.close(); locate(step.id); }, "small")));
+    (locate || next) && node("div", "actions",
+      locate && button("定位积木", () => { dialog.close(); locate(step.id); }, "small"),
+      next && button("选择下一步参数", () => { dialog.close(); next(); }, "small"))));
   if (step.status === "failed") detail.open = true;
   return detail;
 }

@@ -830,10 +830,11 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
       try {
         let data;
         if (isFlow) {
+          options.onArguments?.(args);
           detail.append(node("h3", "", "逐步调试"), steps);
           onTrace?.(null);
           data = await streamDebug(draft, entry.name, args, step => {
-            steps.append(traceStep(step, locate));
+            steps.append(traceStep(step, locate, step.status === "success" ? options.nextStep?.(step.id) : null));
             onTrace?.(step);
           }, controller.signal);
         } else {
@@ -895,6 +896,7 @@ function renderFlowEditor() {
   const timeout = input(flow.timeoutSeconds || "", "默认 120", "number");
   const example = textarea(flow.example ? pretty(flow.example) : "", '{"text":"示例文本"}', 3, "code");
   const trace = new Map();
+  let lastArguments;
   const mark = () => {
     editor.dirty = true;
     stack.querySelectorAll(".block-row").forEach((row, index) => {
@@ -1111,7 +1113,7 @@ function renderFlowEditor() {
     } else {
       step.with ||= {};
       const bindings = Object.entries(tool?.inputs || {}).filter(([key]) => key !== step.loop?.input).map(([key, param]) =>
-        bindingEditor(flow, editor.selected, step, key, param, mark, trace, exposeInput));
+        bindingEditor(flow, editor.selected, step, key, param, mark, trace, exposeInput, () => runWorkflow(editor.selected + 1)));
       settings = node("div", "form-stack", node("p", "", tool?.description),
         step.loop && loopFields(flow, editor.selected, step, tool, mark, () => { drawFlow(); drawInspector(); }),
         gateFields(flow, editor.selected, step, () => { mark(); drawFlow(); }),
@@ -1328,7 +1330,21 @@ function renderFlowEditor() {
         if (step) trace.set(step.id, step);
         else trace.clear();
         if (editor.mode === "blocks") drawBlocks();
-      }, { notice });
+      }, {
+        notice, arguments: lastArguments, onArguments: args => { lastArguments = args; },
+        nextStep: id => {
+          const next = flow.steps.findIndex(step => step.id === id) + 1;
+          if (next <= 0 || !flow.steps[next]?.tool) return null;
+          return () => {
+            choose(next);
+            const picker = inspector.querySelector(".sample-picker");
+            if (picker) {
+              picker.open = true;
+              picker.scrollIntoView({ block: "nearest" });
+            }
+          };
+        },
+      });
     } catch (err) {
       showError(errors, err);
     }
@@ -1375,7 +1391,7 @@ function renderFlowEditor() {
     try {
       update();
       showError(errors);
-      editWorkflowOutput(flow, trace, mark);
+      editWorkflowOutput(flow, trace, mark, lastArguments);
     } catch (err) { showError(errors, err); }
   }, "small");
   const ai = button("AI 编辑 / 导入", () => {
@@ -1562,7 +1578,7 @@ function loopFields(flow, index, step, tool, mark, refresh) {
     field("列表来源", source), fields, node("small", "subtle", "依次执行，最多 50 项。结果按顺序返回为 JSON 数组。"));
 }
 
-function bindingEditor(flow, index, step, key, param, mark, trace, exposeInput) {
+function bindingEditor(flow, index, step, key, param, mark, trace, exposeInput, run) {
   const earlier = flow.steps.slice(0, index);
   const current = step.with[key];
   const kind = current?.variable ? "variable" : current?.input ? "input" : current?.step ? "output" : current === undefined ? "" : "literal";
@@ -1619,28 +1635,120 @@ function bindingEditor(flow, index, step, key, param, mark, trace, exposeInput) 
   }
   mode.addEventListener("change", () => { assign(undefined); fields(); });
   fields();
+  const picked = (source, [entry], trial) => {
+    mode.value = "output";
+    assign({ step: source, output: "json", pointer: entry.pointer });
+    fields();
+    if (trial) run();
+  };
+  const picker = sampleFieldPicker(earlier, trace, {
+    accept: entry => sampleMatchesType(entry.value, param.type), onPick: picked, run: true,
+  });
   return node("div", "binding", node("div", "", node("code", "", key), node("span", "subtle", " · " + valueTypes[param.type])),
-    field("数据来源", mode, "", !param.optional), options);
+    picker, field("数据来源", mode, "", !param.optional), options);
 }
 
-function sampleOutputChoices(raw) {
-  if (!raw) return [];
-  let value;
-  try { value = JSON.parse(raw); } catch { return []; }
+const parsedOutputSamples = new WeakMap();
+
+function sampleOutputValue(entry) {
+  if (entry?.sample !== undefined) return entry.sample;
+  if (!entry?.output) return undefined;
+  if (!parsedOutputSamples.has(entry)) {
+    let value;
+    try { value = json(entry.output.trim().replace(/^\uFEFF/, "")); } catch { /* The sample output is not JSON. */ }
+    parsedOutputSamples.set(entry, value);
+  }
+  return parsedOutputSamples.get(entry);
+}
+
+function sampleOutputFields(value) {
+  if (value === undefined) return [];
   const choices = [];
-  function visit(item, path, label, depth) {
-    if (choices.length >= 120) return;
-    if (path) choices.push([path, label]);
-    if (!item || typeof item !== "object" || depth >= 5) return;
+  function visit(item, pointer, label, key, depth) {
+    if (choices.length >= 800) return;
+    choices.push({ pointer, label, key, value: item });
+    if (!item || typeof item !== "object" || JSON.isRawJSON?.(item) || depth >= 10) return;
     const entries = Array.isArray(item) ? Object.entries(item.slice(0, 1)) : Object.entries(item);
-    for (const [key, child] of entries) {
-      if (choices.length >= 120) break;
-      const escaped = key.replaceAll("~", "~0").replaceAll("/", "~1");
-      visit(child, path + "/" + escaped, label ? label + " → " + key : key, depth + 1);
+    for (const [name, child] of entries) {
+      if (choices.length >= 800) break;
+      const escaped = name.replaceAll("~", "~0").replaceAll("/", "~1");
+      visit(child, pointer + "/" + escaped, pointer ? label + " → " + name : name, name, depth + 1);
     }
   }
-  visit(value, "", "", 0);
+  visit(value, "", "整个 JSON", "result", 0);
   return choices;
+}
+
+function sampleMatchesType(value, type) {
+  const rawNumber = Boolean(JSON.isRawJSON?.(value));
+  if (type === "integer") return rawNumber || Number.isInteger(value);
+  if (type === "number") return rawNumber || typeof value === "number";
+  return typeof value === type;
+}
+
+function sampleFieldPicker(steps, trace, { accept, onPick, multiple = false, run = false }) {
+  const available = steps.map(step => ({ step, fields: sampleOutputFields(sampleOutputValue(trace.get(step.id)))
+    .filter(entry => !accept || accept(entry)) })).filter(item => item.fields.length);
+  if (!available.length) return null;
+  const source = select(available.map(({ step }) => [step.id, step.id + " · " + blockTitle(step)]), available.at(-1).step.id);
+  const search = input("", "搜索字段名或路径", "search");
+  search.setAttribute("aria-label", "搜索试运行字段");
+  const list = node("div", "sample-picker-list");
+  const controls = new Map();
+  const selected = new Set();
+  const details = node("details", "sample-picker", node("summary", "", multiple ? "从试运行批量选字段" : "从试运行选字段"));
+  const pick = trial => {
+    const fields = current().filter(entry => selected.has(entry.pointer));
+    if (!fields.length) return;
+    onPick(source.value, fields, trial);
+    selected.clear();
+    draw();
+    details.open = false;
+  };
+  const apply = button(multiple ? "添加选中字段" : "绑定字段", () => pick(false), "small primary");
+  const trialButton = run ? button("绑定并试运行", () => pick(true), "small") : null;
+  const all = multiple ? button("全选筛选结果", () => {
+    for (const pointer of controls.keys()) selected.add(pointer);
+    draw();
+  }, "small") : null;
+  const clear = multiple ? button("清空选择", () => { selected.clear(); draw(); }, "small") : null;
+  const count = node("small", "subtle");
+  const current = () => available.find(item => item.step.id === source.value).fields;
+  const update = () => {
+    apply.disabled = selected.size === 0;
+    if (trialButton) trialButton.disabled = apply.disabled;
+    count.textContent = "已选 " + selected.size + " 项";
+  };
+  function draw() {
+    controls.clear();
+    const query = search.value.trim().toLowerCase();
+    const choices = current().filter(entry => entry.label.toLowerCase().includes(query) || entry.pointer.toLowerCase().includes(query));
+    list.replaceChildren(...choices.map(entry => {
+      const check = input("", "", multiple ? "checkbox" : "radio");
+      if (!multiple) check.name = "sample-field-" + pickerID;
+      check.checked = selected.has(entry.pointer);
+      controls.set(entry.pointer, check);
+      check.addEventListener("change", () => {
+        if (!multiple) selected.clear();
+        if (check.checked) selected.add(entry.pointer); else selected.delete(entry.pointer);
+        update();
+      });
+      const value = entry.value;
+      const caption = Array.isArray(value) ? "数组" : (value && typeof value === "object" && !JSON.isRawJSON?.(value))
+        ? "对象" : JSON.stringify(value).slice(0, 72);
+      return node("label", "sample-option", check, node("span", "", entry.label), node("small", "subtle", caption));
+    }));
+    if (!choices.length) list.append(node("p", "caption", "没有匹配的字段。"));
+    if (all) all.disabled = !choices.length;
+    update();
+  }
+  const pickerID = ++fieldSequence;
+  source.addEventListener("change", () => { selected.clear(); draw(); });
+  search.addEventListener("input", draw);
+  draw();
+  details.append(node("div", "form-stack", field("试运行样例来源", source), search, list,
+    node("div", "actions", all, clear, count, apply, trialButton)));
+  return details;
 }
 
 function stepOutputFields(steps, previous, assign, trace, defaultOutput, allowText = defaultOutput === "stdout") {
@@ -1656,7 +1764,7 @@ function stepOutputFields(steps, previous, assign, trace, defaultOutput, allowTe
   const pathLabel = field("JSON 字段或路径", path);
   const sampleField = node("div");
   const refreshSamples = () => {
-    const choices = sampleOutputChoices(trace.get(source.value)?.output);
+    const choices = sampleOutputFields(sampleOutputValue(trace.get(source.value))).filter(entry => entry.pointer).map(entry => [entry.pointer, entry.label]);
     sampleField.replaceChildren();
     sampleField.hidden = stream.value !== "json" || !choices.length;
     if (sampleField.hidden) return;
@@ -1688,13 +1796,46 @@ function stepOutputFields(steps, previous, assign, trace, defaultOutput, allowTe
   return node("div", "form-stack", field("输出来自", source), field("输出类型", stream), sampleField, modeLabel, pathLabel);
 }
 
-function editWorkflowOutput(flow, trace, mark) {
+function outputSampleValue(field, trace, args) {
+  const from = field.from;
+  if (!from) return field.value;
+  if (from.input) return args?.[from.input];
+  if (from.variable) return undefined;
+  const step = trace.get(from.step);
+  if (step?.status === "skipped") return null;
+  if (from.output === "stdout") return step?.output;
+  if (from.output === "stderr") return step?.errorOutput;
+  let value = sampleOutputValue(step);
+  const keys = from.pointer ? from.pointer.slice(1).split("/").map(part => part.replaceAll("~1", "/").replaceAll("~0", "~"))
+    : from.field !== undefined ? [from.field] : [];
+  for (const key of keys) {
+    if (value == null || !Object.hasOwn(value, key)) return undefined;
+    value = value[key];
+  }
+  return value;
+}
+
+function editWorkflowOutput(flow, trace, mark, args) {
   openDialog("最终输出", () => {
     const rows = node("div", "form-stack");
     const error = errorBox();
     const readRows = new Map();
+    const preview = node("pre", "output-json-preview");
     const mode = select([["last", "返回最后一步"], ["custom", "自定义 JSON"]], flow.output?.length ? "custom" : "last");
-    function addField(initial = {}) {
+    function refreshPreview() {
+      const sample = Object.create(null);
+      for (const { name, read } of readRows.values()) {
+        if (!name.value.trim()) continue;
+        try {
+          const value = outputSampleValue(read(), trace, args);
+          sample[name.value.trim()] = value === undefined ? "（暂无样例）" : value;
+        } catch {
+          sample[name.value.trim()] = "（待配置）";
+        }
+      }
+      preview.textContent = pretty(sample);
+    }
+    function addField(initial = {}, refreshImmediately = true) {
       const name = input(initial.name, "如 person 或 roles");
       const inputs = Object.keys(flow.inputs || {});
       const variables = Object.keys(flow.variables || {});
@@ -1717,16 +1858,24 @@ function editWorkflowOutput(flow, trace, mark) {
         else options.replaceChildren(mode.value === "text" ? field("固定文本", text) : field("固定 JSON", value));
       };
       mode.addEventListener("change", showSource);
-      showSource();
-      const remove = button("删除字段", () => { readRows.delete(row); row.remove(); }, "small danger");
-      const row = node("section", "binding", node("div", "grid-two", field("输出字段名", name, "", true), field("值来源", mode)), options, remove);
+      const remove = button("删除字段", () => { readRows.delete(row); row.remove(); refreshPreview(); }, "small danger");
+      const label = node("small", "subtle");
+      const sourceDetails = node("details", "output-source", node("summary", "", "来源设置"),
+        node("div", "form-stack", field("值来源", mode), options));
+      sourceDetails.open = !initial.name;
+      if (sourceDetails.open) showSource();
+      sourceDetails.addEventListener("toggle", () => {
+        if (sourceDetails.open && !options.childElementCount) showSource();
+      });
+      const row = node("section", "binding output-field-row", node("div", "output-field-heading", field("输出字段名", name, "", true), remove),
+        label, sourceDetails);
       rows.append(row);
-      readRows.set(row, () => {
+      function read() {
         const key = name.value.trim();
         if (!key) throw new Error("请输入输出字段名。");
         if (mode.value === "step") {
           if (!flow.steps.some(step => step.id === from?.step)) throw new Error("请为「" + key + "」选择一个步骤。");
-          if (Object.hasOwn(from, "pointer") && !from.pointer.startsWith("/")) throw new Error("「" + key + "」的 JSON 路径需以 / 开头。");
+          if (from.pointer && !from.pointer.startsWith("/")) throw new Error("「" + key + "」的 JSON 路径需以 / 开头。");
           return { name: key, from };
         }
         if (mode.value === "input" || mode.value === "variable") {
@@ -1737,13 +1886,23 @@ function editWorkflowOutput(flow, trace, mark) {
         if (mode.value === "text") return { name: key, value: text.value };
         try { return { name: key, value: json(value.value) }; }
         catch { throw new Error("「" + key + "」的固定 JSON 格式有误。"); }
-      });
+      }
+      readRows.set(row, { name, read });
+      const refresh = (previewNow = true) => {
+        const path = from?.pointer || from?.field;
+        label.textContent = mode.value === "step" && from ? from.step + (path ? " · " + path : " · " + from.output)
+          : mode.value === "input" ? inputName.value : mode.value === "variable" ? variableName.value : "";
+        if (previewNow) refreshPreview();
+      };
+      row.addEventListener("input", refresh);
+      row.addEventListener("change", refresh);
+      refresh(refreshImmediately);
       return name;
     }
-    for (const field of flow.output || []) addField(field);
+    for (const field of flow.output || []) addField(field, false);
     const apply = button("应用输出设置", () => {
       try {
-        const fields = mode.value === "custom" ? [...readRows.values()].map(read => read()) : [];
+        const fields = mode.value === "custom" ? [...readRows.values()].map(({ read }) => read()) : [];
         if (mode.value === "custom" && !fields.length) throw new Error("请至少添加一个输出字段。");
         if (new Set(fields.map(field => field.name)).size !== fields.length) throw new Error("输出字段名不能重复。");
         if (fields.length) flow.output = fields;
@@ -1752,12 +1911,23 @@ function editWorkflowOutput(flow, trace, mark) {
         dialog.close();
       } catch (err) { showError(error, err); }
     }, "primary");
+    const bulk = sampleFieldPicker(flow.steps, trace, { multiple: true, onPick: (step, fields) => {
+      const taken = new Set([...readRows.values()].map(({ name }) => name.value.trim()));
+      for (const entry of fields) {
+        const name = nextAvailableName(entry.key.trim() || "result", taken);
+        taken.add(name);
+        addField({ name, from: { step, output: "json", pointer: entry.pointer } }, false);
+      }
+      refreshPreview();
+    } });
     const custom = node("div", "form-stack",
-      node("p", "caption", "给每个返回字段起名，再选择数据来源。试运行后，可从样例中直接点选字段。"),
-      rows, button("＋ 添加输出字段", () => addField().focus(), "small"));
+      bulk || node("p", "caption", "先试运行步骤，就能从样例里批量勾选字段。"),
+      node("div", "output-editor-layout", node("div", "form-stack", rows, button("＋ 添加输出字段", () => addField().focus(), "small")),
+        node("section", "form-stack output-preview", node("h3", "", "JSON 样例预览"), preview)));
     const syncMode = () => { custom.hidden = mode.value !== "custom"; };
     mode.addEventListener("change", syncMode);
     syncMode();
+    refreshPreview();
     return node("div", "form-stack",
       field("返回方式", mode), custom, error,
       node("div", "dialog-footer", button("取消", () => dialog.close()), apply));
@@ -2317,7 +2487,7 @@ function editQuery(original, connectionName, preset) {
       field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       field("SQL 参数顺序", order, "按问号出现顺序填写参数名，用逗号分隔。省略没有默认值的选填参数时，对应问号绑定为 NULL。"),
-      preset?.localOnly && node("p", "caption", "导入的查询默认仅本机使用。试运行确认后，可在「分组与发布」中发布给 MCP。"),
+      preset?.localOnly && node("p", "caption", "导入定义指定了仅本机使用，可在「分组与发布」中修改。"),
       node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout),
         node("div", "grid-two", field("返回行数上限", maxRows, "默认 200 行。填 0 不限行数。"),
           field("结果大小上限（字节）", maxBytes, "默认 65,536 字节。填 0 不限大小。")))));

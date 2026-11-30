@@ -35,18 +35,19 @@ type RunRecord struct {
 }
 
 type StepTrace struct {
-	ID          string `json:"id"`
-	Kind        string `json:"kind"`
-	Tool        string `json:"tool,omitempty"`
-	Status      string `json:"status"`
-	Reason      string `json:"reason,omitempty"`
-	ElapsedMS   int64  `json:"elapsedMs"`
-	Input       string `json:"input,omitempty"`
-	Output      string `json:"output,omitempty"`
-	ErrorOutput string `json:"errorOutput,omitempty"`
-	Variable    string `json:"variable,omitempty"`
-	Before      string `json:"before,omitempty"`
-	After       string `json:"after,omitempty"`
+	ID          string          `json:"id"`
+	Kind        string          `json:"kind"`
+	Tool        string          `json:"tool,omitempty"`
+	Status      string          `json:"status"`
+	Reason      string          `json:"reason,omitempty"`
+	ElapsedMS   int64           `json:"elapsedMs"`
+	Input       string          `json:"input,omitempty"`
+	Output      string          `json:"output,omitempty"`
+	Sample      json.RawMessage `json:"sample,omitempty"`
+	ErrorOutput string          `json:"errorOutput,omitempty"`
+	Variable    string          `json:"variable,omitempty"`
+	Before      string          `json:"before,omitempty"`
+	After       string          `json:"after,omitempty"`
 }
 
 type runOptions struct {
