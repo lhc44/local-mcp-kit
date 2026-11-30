@@ -258,6 +258,7 @@ func (tool Tool) run(ctx context.Context, base string, args map[string]json.RawM
 }
 
 func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.RawMessage, observe func(StepTrace)) Result {
+	options, _ := ctx.Value(runOptionsKey{}).(runOptions)
 	resolved, err := validateArguments(args, flow.Inputs)
 	if err != nil {
 		return failure(err)
@@ -315,6 +316,8 @@ func (flow Flow) run(ctx context.Context, catalog Catalog, args map[string]json.
 			trace.Output, trace.ErrorOutput = clipTrace(result.Stdout), clipTrace(result.Stderr)
 			if result.Error != "" {
 				trace.Status, trace.Reason = "failed", clipTrace(result.Error)
+			} else if options.debug && len(result.Stdout) > traceFieldLimit {
+				trace.Sample = workflowOutputSample(result.Stdout)
 			}
 			observe(*trace)
 		}
@@ -497,7 +500,9 @@ func (c Catalog) call(ctx context.Context, name string, args map[string]json.Raw
 		if details || options.debug {
 			observe = func(step StepTrace) {
 				if details {
-					record.Trace = append(record.Trace, step)
+					historyStep := step
+					historyStep.Sample = nil
+					record.Trace = append(record.Trace, historyStep)
 				}
 				if options.observe != nil {
 					options.observe(step)

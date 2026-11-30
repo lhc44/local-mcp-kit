@@ -90,7 +90,7 @@ func (s *mcpSession) beginTrace(line []byte) *mcpTrace {
 		return nil
 	}
 	trace := &mcpTrace{settings: settings, entry: mcpLogEntry{At: time.Now().UTC()}}
-	if settings.Mode == "payloads" {
+	if settings.Mode == "payloads" && len(line) != 0 {
 		trace.entry.Request = mcpLogPayload(line)
 	}
 	return trace

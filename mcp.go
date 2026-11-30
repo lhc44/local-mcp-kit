@@ -103,19 +103,22 @@ func (c Catalog) definitions() []toolDefinition {
 }
 
 type mcpSession struct {
-	catalogPath string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	out         io.Writer
-	stderr      io.Writer
-	logErrOnce  sync.Once
-	outMu       sync.Mutex
-	writeErr    error
-	pending     map[string]*inFlightCall
-	pendingMu   sync.Mutex
-	workers     sync.WaitGroup
-	legacyInit  string
-	legacyReady bool
+	catalogPath       string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	out               io.Writer
+	stderr            io.Writer
+	logErrOnce        sync.Once
+	outMu             sync.Mutex
+	writeErr          error
+	pending           map[string]*inFlightCall
+	pendingMu         sync.Mutex
+	workers           sync.WaitGroup
+	legacyInit        string
+	legacyReady       bool
+	toolWatchStarted  bool
+	legacyToolChanges bool
+	subscriptions     map[string]toolSubscription
 }
 
 func serve(ctx context.Context, catalogPath string, in io.Reader, out, stderr io.Writer) error {
@@ -138,24 +141,7 @@ func serve(ctx context.Context, catalogPath string, in io.Reader, out, stderr io
 }
 
 func (s *mcpSession) reply(trace *mcpTrace, id json.RawMessage, result any, e *rpcError) {
-	var payload bytes.Buffer
-	s.outMu.Lock()
-	if s.writeErr != nil {
-		s.outMu.Unlock()
-		s.finishTrace(trace, "transport-error", nil, nil)
-		return
-	}
-	writer := s.out
-	if trace != nil && trace.settings.Mode == "payloads" {
-		writer = io.MultiWriter(s.out, &payload)
-	}
-	err := writeJSON(writer, rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: e}, false)
-	s.writeErr = err
-	if err != nil {
-		s.cancel()
-	}
-	s.outMu.Unlock()
-
+	payload, err := s.writeFrame(trace, rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: e})
 	status := "success"
 	var code *int
 	if err != nil {
@@ -165,7 +151,26 @@ func (s *mcpSession) reply(trace *mcpTrace, id json.RawMessage, result any, e *r
 	} else if fields, ok := result.(map[string]any); ok && fields["isError"] == true {
 		status = "error"
 	}
-	s.finishTrace(trace, status, code, payload.Bytes())
+	s.finishTrace(trace, status, code, payload)
+}
+
+func (s *mcpSession) writeFrame(trace *mcpTrace, message any) ([]byte, error) {
+	var payload bytes.Buffer
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	if s.writeErr != nil {
+		return nil, s.writeErr
+	}
+	writer := s.out
+	if trace != nil && trace.settings.Mode == "payloads" {
+		writer = io.MultiWriter(s.out, &payload)
+	}
+	err := writeJSON(writer, message, false)
+	s.writeErr = err
+	if err != nil {
+		s.cancel()
+	}
+	return payload.Bytes(), err
 }
 
 func (s *mcpSession) replyError(trace *mcpTrace, id json.RawMessage, code int, message string) {
@@ -224,7 +229,7 @@ func (s *mcpSession) receive(line []byte) {
 		return
 	}
 	info := map[string]string{"name": "local-mcp-kit", "version": version}
-	capabilities := map[string]any{"tools": struct{}{}, "prompts": struct{}{}, "resources": struct{}{}}
+	capabilities := map[string]any{"tools": map[string]bool{"listChanged": true}, "prompts": struct{}{}, "resources": struct{}{}}
 	supported := append([]string{modernVersion}, legacyVersions...)
 	metaVersion := meta["io.modelcontextprotocol/protocolVersion"]
 	modern := len(metaVersion) > 0 || req.Method == "server/discover"
@@ -268,6 +273,10 @@ func (s *mcpSession) receive(line []byte) {
 	}
 	if req.Method == "ping" {
 		s.reply(trace, req.ID, complete(modern, map[string]any{}), nil)
+		return
+	}
+	if modern && req.Method == "subscriptions/listen" {
+		s.listenForToolChanges(trace, req.ID, key, params["notifications"])
 		return
 	}
 	switch req.Method {
@@ -328,7 +337,13 @@ func complete(modern bool, result map[string]any) map[string]any {
 func (s *mcpSession) notification(req rpcRequest) {
 	switch req.Method {
 	case "notifications/initialized":
-		s.legacyReady = s.legacyInit != ""
+		if !s.legacyReady && s.legacyInit != "" {
+			s.legacyReady = true
+			s.pendingMu.Lock()
+			s.legacyToolChanges = true
+			s.pendingMu.Unlock()
+			s.startToolWatch()
+		}
 	case "notifications/cancelled":
 		var params struct {
 			RequestID json.RawMessage `json:"requestId"`
@@ -338,6 +353,7 @@ func (s *mcpSession) notification(req rpcRequest) {
 		}
 		if key, ok := requestKey(params.RequestID); ok {
 			s.pendingMu.Lock()
+			delete(s.subscriptions, key)
 			if call := s.pending[key]; call != nil {
 				call.cancelled = true
 				call.cancel()
@@ -359,7 +375,8 @@ func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, 
 		return
 	}
 	s.pendingMu.Lock()
-	if s.pending[key] != nil || len(s.pending) >= maxRunningCalls {
+	_, subscribed := s.subscriptions[key]
+	if subscribed || s.pending[key] != nil || len(s.pending) >= maxRunningCalls {
 		s.pendingMu.Unlock()
 		s.replyError(trace, id, -32603, "Duplicate request ID or too many active calls")
 		return
