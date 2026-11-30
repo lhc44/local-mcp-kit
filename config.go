@@ -88,8 +88,15 @@ type Flow struct {
 	Inputs      map[string]Parameter       `json:"inputs,omitempty"`
 	Variables   map[string]Parameter       `json:"variables,omitempty"`
 	Steps       []Step                     `json:"steps"`
+	Output      []FlowOutputField          `json:"output,omitempty"`
 	Timeout     int                        `json:"timeoutSeconds,omitempty"`
 	Resources   []string                   `json:"resources,omitempty"`
+}
+
+type FlowOutputField struct {
+	Name  string          `json:"name"`
+	From  json.RawMessage `json:"from,omitempty"`
+	Value json.RawMessage `json:"value,omitempty"`
 }
 
 type Step struct {
@@ -428,12 +435,29 @@ func (flow Flow) validate(tools map[string]Tool) error {
 		}
 		scope.steps[step.ID] = true
 	}
+	seenFields := make(map[string]bool, len(flow.Output))
+	for _, field := range flow.Output {
+		if strings.TrimSpace(field.Name) == "" || seenFields[field.Name] {
+			return fmt.Errorf("invalid or duplicate workflow output field %q", field.Name)
+		}
+		seenFields[field.Name] = true
+		if len(field.From) != 0 && len(field.Value) == 0 {
+			if err := scope.validate(field.From, ""); err != nil {
+				return fmt.Errorf("workflow output field %q: %w", field.Name, err)
+			}
+		} else if len(field.From) != 0 || !json.Valid(field.Value) {
+			return fmt.Errorf("workflow output field %q requires a source or a fixed JSON value", field.Name)
+		}
+	}
 	return nil
 }
 
 func (scope bindingScope) validate(raw json.RawMessage, want string) error {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
+		if want == "" {
+			return errors.New("expected an output reference")
+		}
 		_, err := parameterText(raw, want)
 		return err
 	}
@@ -450,7 +474,7 @@ func (scope bindingScope) validate(raw json.RawMessage, want string) error {
 		if !ok || (ref.Variable != "" && ref.Input != "") || ref.Step != "" || ref.Output != "" || ref.Field != nil || ref.Pointer != nil {
 			return fmt.Errorf("invalid %s reference %q", kind, name)
 		}
-		if item.Type != want && !(item.Type == "integer" && want == "number") {
+		if want != "" && item.Type != want && !(item.Type == "integer" && want == "number") {
 			return fmt.Errorf("%s %q is %s, expected %s", kind, name, item.Type, want)
 		}
 		return nil
@@ -460,13 +484,16 @@ func (scope bindingScope) validate(raw json.RawMessage, want string) error {
 	}
 	switch ref.Output {
 	case "stdout", "stderr":
-		if want == "string" && ref.Field == nil && ref.Pointer == nil {
+		if (want == "" || want == "string") && ref.Field == nil && ref.Pointer == nil {
 			return nil
 		}
 	case "json":
 		if ref.Pointer == nil || (ref.Field == nil && (*ref.Pointer == "" || strings.HasPrefix(*ref.Pointer, "/"))) {
 			return nil
 		}
+	}
+	if want == "" {
+		return fmt.Errorf("invalid output reference %q", ref.Output)
 	}
 	return fmt.Errorf("invalid output binding %q for %s", ref.Output, want)
 }
