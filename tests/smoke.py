@@ -289,6 +289,7 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
                 with urllib.request.urlopen(request, timeout=20) as response:
                     return json.load(response)
 
+            CONFIG = path
             before = dashboard_call("/api/catalog")
             sample = dashboard_call("/api/sample")
             tested = dashboard_call("/api/run", "POST", {
@@ -400,13 +401,48 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
                 "config": restored_config, "name": separate["flow"], "arguments": {"text": PHRASE},
             })
             assert json.loads(repaired["result"]["stdout"]) == {"words": 5}, repaired
+            initial = dashboard_call("/api/mcp-log")
+            assert initial == {"mode": "summary", "entries": []}, initial
+            with Client() as client:
+                assert "tools" in client.request(1, "tools/list", {"_meta": META})["result"]
+                client.send("notifications/initialized")
+            entries = dashboard_call("/api/mcp-log")["entries"]
+            assert [e["method"] for e in entries] == ["notifications/initialized", "tools/list"], entries
+            assert entries[0]["status"] == "notification"
+            assert all("request" not in item and "response" not in item for item in entries)
+
+            with Client() as client:
+                dashboard_call("/api/mcp-log", "PUT", {"mode": "payloads"})
+                result = client.request("中文请求", "tools/call", {
+                    "_meta": META, "name": "normalize_text",
+                    "arguments": {"text": "中文输出"},
+                    "headers": {"Authorization": "fixture auth", "API_Key": "fixture key"},
+                })
+                assert not result["result"]["isError"], result
+                assert "error" in client.request(5, "missing/method", {"_meta": META})
+                assert "prompts" in client.request(6, "prompts/list", {"_meta": META})["result"]
+                assert "resources" in client.request(7, "resources/list", {"_meta": META})["result"]
+            entries = dashboard_call("/api/mcp-log")["entries"]
+            recorded = next(e for e in entries if e["method"] == "tools/call")
+            assert recorded["target"] == "normalize_text" and recorded["id"] == "中文请求", recorded
+            request = json.loads(recorded["request"])
+            assert request["params"]["headers"] == {"Authorization": "••••", "API_Key": "••••"}
+            assert request["params"]["arguments"]["text"] == "中文输出"
+            assert json.loads(recorded["response"]) == result
+            assert next(e for e in entries if e["method"] == "missing/method")["rpcCode"] == -32601
+            assert {e["method"] for e in entries} >= {"prompts/list", "resources/list"}
+            cleared = dashboard_call("/api/mcp-log", "PUT", {"mode": "off", "clear": True})
+            assert cleared == {"mode": "off", "entries": []}
+            with Client() as client:
+                assert "result" in client.request(8, "ping")
+            assert dashboard_call("/api/mcp-log") == cleared
             with urllib.request.urlopen(origin + "/guide.html", timeout=10) as guide:
                 assert "Local MCP Kit 使用手册" in guide.read().decode("utf-8")
         finally:
             dashboard.terminate()
             dashboard.wait(timeout=10)
 
-print("Dashboard, sample reload and collisions, command preview, offline manual, and client setup passed.")
+print("Dashboard, sample reload and collisions, command preview, offline manual, client setup, and MCP protocol logs passed.")
 
 
 # Move a workspace between directories using the built executable and verify the

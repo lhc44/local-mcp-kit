@@ -100,6 +100,8 @@ type mcpSession struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	out         io.Writer
+	stderr      io.Writer
+	logErrOnce  sync.Once
 	outMu       sync.Mutex
 	writeErr    error
 	pending     map[string]*inFlightCall
@@ -109,9 +111,9 @@ type mcpSession struct {
 	legacyReady bool
 }
 
-func serve(ctx context.Context, catalogPath string, in io.Reader, out io.Writer) error {
+func serve(ctx context.Context, catalogPath string, in io.Reader, out, stderr io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
-	s := mcpSession{catalogPath: catalogPath, ctx: ctx, cancel: cancel, out: out, pending: make(map[string]*inFlightCall)}
+	s := mcpSession{catalogPath: catalogPath, ctx: ctx, cancel: cancel, out: out, stderr: stderr, pending: make(map[string]*inFlightCall)}
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64<<10), maxFile)
 	for scanner.Scan() {
@@ -128,20 +130,39 @@ func serve(ctx context.Context, catalogPath string, in io.Reader, out io.Writer)
 	return errors.Join(scanner.Err(), s.writeErr)
 }
 
-func (s *mcpSession) reply(id json.RawMessage, result any, e *rpcError) {
+func (s *mcpSession) reply(trace *mcpTrace, id json.RawMessage, result any, e *rpcError) {
+	var payload bytes.Buffer
 	s.outMu.Lock()
-	defer s.outMu.Unlock()
 	if s.writeErr != nil {
+		s.outMu.Unlock()
+		s.finishTrace(trace, "transport-error", nil, nil)
 		return
 	}
-	s.writeErr = writeJSON(s.out, rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: e}, false)
-	if s.writeErr != nil {
+	writer := s.out
+	if trace != nil && trace.settings.Mode == "payloads" {
+		writer = io.MultiWriter(s.out, &payload)
+	}
+	err := writeJSON(writer, rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: e}, false)
+	s.writeErr = err
+	if err != nil {
 		s.cancel()
 	}
+	s.outMu.Unlock()
+
+	status := "success"
+	var code *int
+	if err != nil {
+		status = "transport-error"
+	} else if e != nil {
+		status, code = "error", &e.Code
+	} else if fields, ok := result.(map[string]any); ok && fields["isError"] == true {
+		status = "error"
+	}
+	s.finishTrace(trace, status, code, payload.Bytes())
 }
 
-func (s *mcpSession) replyError(id json.RawMessage, code int, message string) {
-	s.reply(id, nil, &rpcError{Code: code, Message: message})
+func (s *mcpSession) replyError(trace *mcpTrace, id json.RawMessage, code int, message string) {
+	s.reply(trace, id, nil, &rpcError{Code: code, Message: message})
 }
 
 func requestKey(raw json.RawMessage) (string, bool) {
@@ -164,32 +185,35 @@ func requestKey(raw json.RawMessage) (string, bool) {
 }
 
 func (s *mcpSession) receive(line []byte) {
+	trace := s.beginTrace(line)
 	if !json.Valid(line) {
-		s.replyError(nil, -32700, "Parse error")
+		s.replyError(trace, nil, -32700, "Parse error")
 		return
 	}
 	var req rpcRequest
 	if json.Unmarshal(line, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
-		s.replyError(nil, -32600, "Invalid Request")
+		s.replyError(trace, nil, -32600, "Invalid Request")
 		return
 	}
+	trace.describe(req)
 	if len(req.ID) == 0 {
 		s.notification(req)
+		s.finishTrace(trace, "notification", nil, nil)
 		return
 	}
 	key, ok := requestKey(req.ID)
 	if !ok {
-		s.replyError(nil, -32600, "Invalid request ID")
+		s.replyError(trace, nil, -32600, "Invalid request ID")
 		return
 	}
 	var params map[string]json.RawMessage
 	if len(req.Params) > 0 && (req.Params[0] != '{' || json.Unmarshal(req.Params, &params) != nil) {
-		s.replyError(req.ID, -32602, "params must be an object")
+		s.replyError(trace, req.ID, -32602, "params must be an object")
 		return
 	}
 	var meta map[string]json.RawMessage
 	if raw := params["_meta"]; len(raw) > 0 && (raw[0] != '{' || json.Unmarshal(raw, &meta) != nil) {
-		s.replyError(req.ID, -32602, "_meta must be an object")
+		s.replyError(trace, req.ID, -32602, "_meta must be an object")
 		return
 	}
 	info := map[string]string{"name": "local-mcp-kit", "version": version}
@@ -200,11 +224,11 @@ func (s *mcpSession) receive(line []byte) {
 	if modern {
 		var requested string
 		if len(metaVersion) > 0 && (json.Unmarshal(metaVersion, &requested) != nil || requested == "") {
-			s.replyError(req.ID, -32602, "invalid MCP protocol version")
+			s.replyError(trace, req.ID, -32602, "invalid MCP protocol version")
 			return
 		}
 		if requested != modernVersion && (requested != "" || req.Method != "server/discover") {
-			s.reply(req.ID, nil, &rpcError{
+			s.reply(trace, req.ID, nil, &rpcError{
 				Code: -32022, Message: "Unsupported protocol version",
 				Data: map[string]any{"supported": supported, "requested": requested},
 			})
@@ -212,7 +236,7 @@ func (s *mcpSession) receive(line []byte) {
 		}
 	}
 	if req.Method == "server/discover" {
-		s.reply(req.ID, map[string]any{
+		s.reply(trace, req.ID, map[string]any{
 			"resultType": "complete", "supportedVersions": supported, "capabilities": capabilities,
 			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": info},
 		}, nil)
@@ -221,33 +245,33 @@ func (s *mcpSession) receive(line []byte) {
 	if req.Method == "initialize" && !modern {
 		var requested string
 		if json.Unmarshal(params["protocolVersion"], &requested) != nil || requested == "" || s.legacyInit != "" {
-			s.replyError(req.ID, -32602, "invalid or repeated initialize")
+			s.replyError(trace, req.ID, -32602, "invalid or repeated initialize")
 			return
 		}
 		if !slices.Contains(legacyVersions, requested) {
 			requested = legacyVersion
 		}
 		s.legacyInit = requested
-		s.reply(req.ID, map[string]any{"protocolVersion": requested, "capabilities": capabilities, "serverInfo": info}, nil)
+		s.reply(trace, req.ID, map[string]any{"protocolVersion": requested, "capabilities": capabilities, "serverInfo": info}, nil)
 		return
 	}
 	if !modern && !s.legacyReady && req.Method != "ping" {
-		s.replyError(req.ID, -32600, "Complete initialize or supply modern MCP protocol metadata")
+		s.replyError(trace, req.ID, -32600, "Complete initialize or supply modern MCP protocol metadata")
 		return
 	}
 	if req.Method == "ping" {
-		s.reply(req.ID, complete(modern, map[string]any{}), nil)
+		s.reply(trace, req.ID, complete(modern, map[string]any{}), nil)
 		return
 	}
 	switch req.Method {
 	case "tools/list", "tools/call", "prompts/list", "prompts/get", "resources/list", "resources/read", "resources/templates/list":
 	default:
-		s.replyError(req.ID, -32601, "Method not found")
+		s.replyError(trace, req.ID, -32601, "Method not found")
 		return
 	}
 	cfg, err := loadConfig(s.catalogPath, true)
 	if err != nil {
-		s.replyError(req.ID, -32603, "Cannot load the local catalog: "+err.Error())
+		s.replyError(trace, req.ID, -32603, "Cannot load the local catalog: "+err.Error())
 		return
 	}
 	catalog := newCatalog(cfg, s.catalogPath)
@@ -259,14 +283,14 @@ func (s *mcpSession) receive(line []byte) {
 	case "tools/list":
 		result = map[string]any{"tools": catalog.definitions()}
 	case "tools/call":
-		s.call(catalog, req.ID, key, params, modern)
+		s.call(trace, catalog, req.ID, key, params, modern)
 		return
 	case "prompts/list":
 		result = map[string]any{"prompts": listPrompts(cfg)}
 	case "prompts/get":
 		result, err = promptResult(cfg, params)
 		if err != nil {
-			s.replyError(req.ID, -32602, err.Error())
+			s.replyError(trace, req.ID, -32602, err.Error())
 			return
 		}
 	case "resources/list":
@@ -278,13 +302,13 @@ func (s *mcpSession) receive(line []byte) {
 			if !modern && rpcErr.Message == "Resource not found" {
 				rpcErr.Code = -32002
 			}
-			s.reply(req.ID, nil, rpcErr)
+			s.reply(trace, req.ID, nil, rpcErr)
 			return
 		}
 	case "resources/templates/list":
 		result = map[string]any{"resourceTemplates": []any{}}
 	}
-	s.reply(req.ID, complete(modern, result), nil)
+	s.reply(trace, req.ID, complete(modern, result), nil)
 }
 
 func complete(modern bool, result map[string]any) map[string]any {
@@ -316,21 +340,21 @@ func (s *mcpSession) notification(req rpcRequest) {
 	}
 }
 
-func (s *mcpSession) call(catalog Catalog, id json.RawMessage, key string, params map[string]json.RawMessage, modern bool) {
+func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, key string, params map[string]json.RawMessage, modern bool) {
 	var name string
 	var args map[string]json.RawMessage
 	if json.Unmarshal(params["name"], &name) != nil || !catalog.published(name) {
-		s.replyError(id, -32602, "Unknown or missing tool name")
+		s.replyError(trace, id, -32602, "Unknown or missing tool name")
 		return
 	}
 	if raw := params["arguments"]; len(raw) > 0 && (raw[0] != '{' || json.Unmarshal(raw, &args) != nil) {
-		s.replyError(id, -32602, "arguments must be an object")
+		s.replyError(trace, id, -32602, "arguments must be an object")
 		return
 	}
 	s.pendingMu.Lock()
 	if s.pending[key] != nil || len(s.pending) >= maxRunningCalls {
 		s.pendingMu.Unlock()
-		s.replyError(id, -32603, "Duplicate request ID or too many active calls")
+		s.replyError(trace, id, -32603, "Duplicate request ID or too many active calls")
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -349,11 +373,12 @@ func (s *mcpSession) call(catalog Catalog, id json.RawMessage, key string, param
 		delete(s.pending, key)
 		s.pendingMu.Unlock()
 		if cancelled || s.ctx.Err() != nil {
+			s.finishTrace(trace, "cancelled", nil, nil)
 			return
 		}
 		serialized, err := json.Marshal(result)
 		if err != nil {
-			s.replyError(id, -32603, fmt.Sprintf("Encode result: %v", err))
+			s.replyError(trace, id, -32603, fmt.Sprintf("Encode result: %v", err))
 			return
 		}
 		reply := map[string]any{
@@ -363,6 +388,6 @@ func (s *mcpSession) call(catalog Catalog, id json.RawMessage, key string, param
 		if structured {
 			reply["structuredContent"] = result
 		}
-		s.reply(id, complete(modern, reply), nil)
+		s.reply(trace, id, complete(modern, reply), nil)
 	}()
 }

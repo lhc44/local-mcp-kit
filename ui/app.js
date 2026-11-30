@@ -4,7 +4,7 @@ const content = document.querySelector("#content");
 const dialog = document.querySelector("#dialog");
 const dialogContent = document.querySelector("#dialog-content");
 const confirmation = document.querySelector("#confirmation");
-const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "模板与资源", stats: "调用统计", history: "运行记录", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
+const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "模板与资源", stats: "调用统计", history: "运行记录", "mcp-log": "MCP 日志", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
 const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: "MySQL", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -275,6 +275,7 @@ function render() {
     case "context": renderContext(); break;
     case "stats": renderStats(); break;
     case "history": renderHistory(); break;
+    case "mcp-log": renderMCPLog(); break;
     case "clients": renderClients(); break;
     case "workspace": renderWorkspace(); break;
     case "advanced": renderAdvanced(); break;
@@ -1944,14 +1945,18 @@ function editMySQLConnection(original, afterSave) {
     const passwordEnv = input(original?.passwordEnv, "如 ORDERS_DB_PASSWORD");
     const password = input("", "留空保留已保存密码", "password");
     password.autocomplete = "new-password";
-    const plain = input("", "", "checkbox");
-    plain.checked = Boolean(original?.localNoTls);
+    const tls = select([["verify", "验证服务器证书（默认）"], ["disabled", "关闭 TLS（内网）"]],
+      original?.tlsMode || (original?.localNoTls ? "disabled" : "verify"));
+    const tlsHint = node("p", "notice", "关闭 TLS 后连接不加密，仅用于可信内网或回环地址。");
+    const updateTLSHint = () => { tlsHint.hidden = tls.value !== "disabled"; };
+    tls.addEventListener("change", updateTLSHint);
+    updateTLSHint();
     const error = errorBox();
     const connection = () => {
       if (!validName.test(name.value.trim())) throw new Error("连接名称需以小写字母开头。");
       if (!database.value.trim() || !user.value.trim()) throw new Error("请输入数据库名和用户名。");
       return { name: name.value.trim(), host: host.value.trim(), port: Number(port.value || 3306),
-        database: database.value.trim(), user: user.value.trim(), passwordEnv: passwordEnv.value.trim(), localNoTls: plain.checked };
+        database: database.value.trim(), user: user.value.trim(), passwordEnv: passwordEnv.value.trim(), tlsMode: tls.value === "verify" ? undefined : tls.value };
     };
     const connectionStatus = node("p", "caption", "可以先测试连接，再保存配置。");
     connectionStatus.setAttribute("role", "status");
@@ -2009,12 +2014,12 @@ function editMySQLConnection(original, afterSave) {
       field("连接名称", name, "", true),
       node("div", "grid-two", field("主机", host, "", true), field("端口", port)),
       node("div", "grid-two", field("数据库名", database, "", true), field("用户名", user, "", true)),
+      field("TLS 模式", tls), tlsHint,
       state.windowsCredentials ? field("数据库密码", password, "由当前 Windows 用户加密保存。导出的配置不含密码。") :
         field("密码环境变量", passwordEnv, "输入变量名称。启动工作台与 MCP 服务的进程都须能读取此变量。"),
       node("details", "", node("summary", "", "高级连接选项"),
         node("div", "form-stack",
           state.windowsCredentials && field("密码环境变量", passwordEnv, "也可由进程环境提供密码。"),
-          node("label", "actions", plain, "对本机数据库关闭 TLS（仅 127.0.0.1 或 ::1）"),
           forget)),
       error, node("div", "dialog-footer", button("取消", () => dialog.close()), ping, commit));
   });

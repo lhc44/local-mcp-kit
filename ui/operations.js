@@ -408,3 +408,116 @@ function runDetails(run) {
         arguments: argumentsForRun || {}, notice: message,
       }), "primary"))));
 }
+
+const mcpLogStatuses = { success: "成功", error: "错误", notification: "通知",
+  cancelled: "已取消", "transport-error": "传输错误" };
+
+function renderMCPLog() {
+  const search = input("", "搜索方法、目标或请求 ID", "search");
+  search.setAttribute("aria-label", "搜索 MCP 日志");
+  const type = select([["", "全部原语"], ["tools", "工具"], ["prompts", "提示词"],
+    ["resources", "资源"], ["other", "协议与通知"]], "");
+  type.setAttribute("aria-label", "筛选 MCP 原语");
+  const mode = select([["summary", "仅摘要"], ["payloads", "记录请求和响应 JSON"], ["off", "暂停记录"]], "summary");
+  const note = node("p", "notice", "JSON 可能包含工具输入、查询结果或资源内容。常见凭据字段会被遮罩。");
+  const count = node("small", "caption");
+  count.setAttribute("role", "status");
+  const list = node("div", "form-stack");
+  const failure = errorBox();
+  let entries = [];
+  let savedMode;
+  let pending = false;
+
+  const updateActions = () => {
+    apply.disabled = pending || !savedMode || mode.value === savedMode;
+    clear.disabled = pending || !entries.length;
+    reload.disabled = pending;
+    mode.disabled = pending;
+    note.hidden = mode.value !== "payloads";
+  };
+  const draw = () => {
+    const query = search.value.trim().toLowerCase();
+    const filtered = entries.filter(entry => {
+      const primitive = entry.method?.split("/")[0];
+      const group = ["tools", "prompts", "resources"].includes(primitive) ? primitive : "other";
+      const id = entry.id === undefined ? "" : JSON.stringify(entry.id);
+      return (!type.value || type.value === group) &&
+        [entry.method, entry.target, id].join(" ").toLowerCase().includes(query);
+    });
+    count.textContent = filtered.length + " 条记录";
+    list.replaceChildren(...(filtered.length ? filtered.map(entry => {
+      const label = entry.method || "无有效方法名";
+      const details = [
+        new Date(entry.at).toLocaleString(),
+        entry.target,
+        entry.id !== undefined && "ID " + JSON.stringify(entry.id),
+        Number.isFinite(entry.elapsedMs) && entry.elapsedMs + " ms",
+        Number.isInteger(entry.rpcCode) && "JSON-RPC " + entry.rpcCode,
+      ].filter(Boolean).join(" · ");
+      return node("article", "panel panel-pad context-row",
+        node("div", "", node("h2", "", node("code", "", label)), node("p", "caption", details)),
+        node("div", "actions", node("span", entry.status.endsWith("error") ? "error" : "notice", mcpLogStatuses[entry.status] || entry.status),
+          button("查看报文", () => showMCPExchange(entry), "small")));
+    }) : [empty("↔", entries.length ? "没有匹配的报文" : "还没有 MCP 报文",
+      entries.length ? "可调整搜索和原语筛选。" : "请让客户端连接同一个配置的 MCP 服务，再刷新。")]));
+  };
+
+  async function refresh(update) {
+    if (pending) return;
+    pending = true;
+    updateActions();
+    showError(failure);
+    try {
+      const data = update ? await api("mcp-log", "PUT", update) : await api("mcp-log");
+      entries = data.entries;
+      savedMode = mode.value = data.mode;
+      draw();
+    } catch (err) {
+      showError(failure, localError(err));
+    } finally {
+      pending = false;
+      updateActions();
+    }
+  }
+
+  const apply = button("保存日志设置", () => refresh({ mode: mode.value }), "small");
+  const clear = button("清空日志", async () => {
+    if (await confirmAction("清空 MCP 日志？", "本工作区已有的 MCP 报文和摘要会被清除。", "清空")) {
+      await refresh({ mode: savedMode, clear: true });
+    }
+  }, "small danger");
+  const reload = button("刷新", () => refresh(), "small");
+  mode.addEventListener("change", updateActions);
+  search.addEventListener("input", draw);
+  type.addEventListener("change", draw);
+  content.replaceChildren(heading("MCP 日志", "查看同一工作区中客户端发出的 MCP 方法和 JSON-RPC 报文。", reload),
+    node("section", "panel panel-pad form-stack",
+      node("div", "mcp-log-controls", field("记录模式", mode), apply, clear), note, failure),
+    node("div", "toolbar history-filter mcp-log-filters", search, type, count), list);
+  void refresh();
+}
+
+function showMCPExchange(entry) {
+  function packet(label, value) {
+    if (!value) return null;
+    let displayed = value;
+    try {
+      displayed = pretty(json(value));
+    } catch {
+      // Truncated or omitted payloads have a human-readable marker.
+    }
+    return node("section", "run-output",
+      node("div", "output-heading", node("h3", "", label),
+        button("复制 " + label, () => copyCommandText(displayed, label), "small")),
+      node("pre", "", displayed));
+  }
+  const title = entry.method || "无有效方法名";
+  openDialog(title, () => node("div", "form-stack",
+    node("p", "notice", [mcpLogStatuses[entry.status] || entry.status, entry.target,
+      Number.isInteger(entry.rpcCode) && "JSON-RPC " + entry.rpcCode].filter(Boolean).join(" · ")),
+    packet("请求 JSON", entry.request),
+    packet("响应 JSON", entry.response),
+    !entry.request && !entry.response && node("p", "caption", "此条记录只有摘要。启用 JSON 记录后，将显示新报文的内容。"),
+    entry.request && !entry.response && node("p", "caption", "此条记录没有响应报文。"),
+    node("div", "dialog-footer", button("关闭报文", () => dialog.close()))), true);
+}
