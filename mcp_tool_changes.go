@@ -138,6 +138,9 @@ func publishedToolsSnapshot(path string) (string, error) {
 		return false
 	})
 	tools := slices.DeleteFunc(cfg.Tools, func(tool Tool) bool { return tool.LocalOnly && !used[tool.Name] })
+	for i := range tools {
+		tools[i].Title = "" // Local tool-library alias.
+	}
 	data, err := json.Marshal(struct {
 		Tools []Tool
 		Flows []Flow

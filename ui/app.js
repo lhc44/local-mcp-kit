@@ -309,6 +309,7 @@ function toolCard(entry, isFlow = false) {
   ].map((value, i) => !i ? value : value ? value + (i === 1 ? " 个模板" : " 个资源") : "").filter(Boolean).join(" · ");
   return node("article", "panel tool-card",
     node("div", "tool-identity", node("h2", "", entryTitle(entry)),
+      !isFlow && entry.title?.trim() && node("span", "tool-alias subtle", entry.title.trim()),
       node("span", "tag " + type, kindNames[type])),
     node("div", "tool-details", node("p", "", entry.description), node("small", "caption",
       [details, entry.group, ...(entry.tags || []), entry.localOnly ? "仅本机" : "已发布"].filter(Boolean).join(" · "))),
@@ -470,6 +471,7 @@ function editTool(original, preset) {
     const source = original || preset || {};
     const name = input(source.name, "如 normalize_text");
     name.readOnly = Boolean(original);
+    const alias = input(source.title, "如 文本整理");
     const description = input(source.description, "如 整理文本中的空白");
     const type = select(commandModes, source.shell || source.kind || state.preferences?.defaultMode || "cli");
     const target = input(source.target);
@@ -561,6 +563,7 @@ function editTool(original, preset) {
       if (!Array.isArray(argumentList) || argumentList.some(value => typeof value !== "string")) throw new Error("命令行参数需为字符串数组。");
       const tool = { name: requireIdentity ? toolName : "command_preview",
         description: requireIdentity ? description.value.trim() : "命令预览",
+        title: alias.value.trim(),
         kind: shell ? "cli" : type.value,
         target: target.value.trim(), args: argumentList, inputs: parameters.read() };
       if (shell) Object.assign(tool, { shell: type.value, command: command.value });
@@ -607,7 +610,8 @@ function editTool(original, preset) {
       }
     }, "primary");
     const form = node("div", "form-stack panel panel-pad",
-      field("工具名称", name, toolNameHelp, true),
+      node("div", "grid-two", field("工具名称", name, toolNameHelp, true),
+        field("别名", alias, "选填，显示在工具名称旁，支持中文。")),
       field("工具说明", description, "", true), field("启动方式", type, "", true), targetField, commandField, argField,
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       advanced,
@@ -626,6 +630,7 @@ function editTool(original, preset) {
 
 function localError(error) {
   const text = error.message || String(error);
+  if (text.includes("display title must be a single line")) return "别名限一行，最多 80 个字符。";
   if (text.includes("workflow output field")) return "请检查「最终输出」的字段名称和来源。\n" + text;
   if (text.includes("free-form shell requires fixed")) return "请输入固定的 Shell 命令。MCP 参数可通过标准输入模板传递。";
   if (text.includes("CMD accepts a single")) return "CMD 自由命令仅支持一行。多行命令可使用 PowerShell。";
@@ -2427,6 +2432,7 @@ function editQuery(original, connectionName, preset) {
     const source = original || preset || {};
     const name = input(source.name, "如 query_order");
     name.readOnly = Boolean(original);
+    const alias = input(source.title, "如 按订单查金额");
     const description = input(source.description, "如 按订单号查金额");
     const connection = select(connections.map(c => [c.name, c.name]), source.connection || connectionName || connections[0].name);
     const sql = textarea(source.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
@@ -2441,7 +2447,7 @@ function editQuery(original, connectionName, preset) {
     const build = () => {
       const toolName = name.value.trim();
       checkIdentity(toolName, description.value);
-      const query = { name: toolName, kind: "mysql", description: description.value.trim(), connection: connection.value,
+      const query = { name: toolName, kind: "mysql", description: description.value.trim(), title: alias.value.trim(), connection: connection.value,
         sql: sql.value, inputs: parameters.read(), bind: order.value.split(",").map(v => v.trim()).filter(Boolean) };
       if (timeout.value) query.timeoutSeconds = Number(timeout.value);
       for (const [key, control, label] of [["maxRows", maxRows, "返回行数上限"], ["maxResultBytes", maxBytes, "结果大小上限"]]) {
@@ -2482,7 +2488,8 @@ function editQuery(original, connectionName, preset) {
       }
     }, "primary");
     const form = node("section", "panel panel-pad form-stack query-tool-form",
-      node("div", "grid-two", field("工具名称", name, toolNameHelp, true), field("连接", connection, "", true)),
+      node("div", "grid-three", field("工具名称", name, toolNameHelp, true),
+        field("别名", alias, "选填，显示在工具名称旁，支持中文。"), field("连接", connection, "", true)),
       field("工具说明", description, "", true),
       field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),

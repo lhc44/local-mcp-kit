@@ -307,6 +307,17 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         assert modern.notifications.get(timeout=8) == {**change, "params": {"_meta": subscription}}
         tools_now = modern.request(3, "tools/list", {"_meta": META})["result"]["tools"]
         assert any(tool["name"] == "refresh_probe" for tool in tools_now)
+        catalog_with_alias = json.loads(run("catalog", "export"))
+        probe = next(tool for tool in catalog_with_alias["tools"] if tool["name"] == "refresh_probe")
+        probe["title"] = "刷新测试别名"
+        run("catalog", "apply", "-", data=json.dumps(catalog_with_alias))
+        assert modern.request("after-alias", "tools/list", {"_meta": META})["result"]["tools"] == tools_now
+        try:
+            unexpected = legacy.notifications.get(timeout=1.1)
+        except queue.Empty:
+            pass
+        else:
+            raise AssertionError(f"A local alias generated a tool-list change: {unexpected}")
         modern.send("notifications/cancelled", {"requestId": "watch"})
         modern.request(4, "ping", {"_meta": META})
         run("remove", "refresh_probe")

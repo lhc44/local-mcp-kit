@@ -81,6 +81,7 @@ nav button[aria-current="page"] span { color: #a4ebbd; }
 .tool-card p { overflow-wrap: anywhere; }
 .tool-card .caption { font-size: 12px; }
 .tool-identity { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.tool-alias { min-width: 0; overflow-wrap: anywhere; }
 .tool-details { min-width: 0; }
 .tool-list { flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; overflow: auto; scrollbar-gutter: stable; padding: 2px; scrollbar-width: thin; overscroll-behavior: contain; }
 .tool-list .tool-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding: 10px 14px; border-radius: 9px; }

@@ -1,7 +1,7 @@
 "use strict";
 
 function entrySearch(items, isFlow) {
-  const search = input("", "搜索名称、用途、分组或标签", "search");
+  const search = input("", isFlow ? "搜索名称、用途、分组或标签" : "搜索名称、别名、用途、分组或标签", "search");
   search.setAttribute("aria-label", isFlow ? "搜索工作流" : "搜索工具");
   const type = select([["", "全部类型"], ...Object.entries(kindNames).filter(([key]) => key !== "flow")], "");
   type.setAttribute("aria-label", "工具类型");
