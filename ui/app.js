@@ -1648,10 +1648,17 @@ function bindingEditor(flow, index, step, key, param, mark, trace, exposeInput, 
     picker, field("数据来源", mode, "", !param.optional), options);
 }
 
+const parsedOutputSamples = new WeakMap();
+
 function sampleOutputValue(entry) {
   if (entry?.sample !== undefined) return entry.sample;
   if (!entry?.output) return undefined;
-  try { return json(entry.output.trim().replace(/^\uFEFF/, "")); } catch { return undefined; }
+  if (!parsedOutputSamples.has(entry)) {
+    let value;
+    try { value = json(entry.output.trim().replace(/^\uFEFF/, "")); } catch { /* The sample output is not JSON. */ }
+    parsedOutputSamples.set(entry, value);
+  }
+  return parsedOutputSamples.get(entry);
 }
 
 function sampleOutputFields(value) {
@@ -1828,7 +1835,7 @@ function editWorkflowOutput(flow, trace, mark, args) {
       }
       preview.textContent = pretty(sample);
     }
-    function addField(initial = {}) {
+    function addField(initial = {}, refreshImmediately = true) {
       const name = input(initial.name, "如 person 或 roles");
       const inputs = Object.keys(flow.inputs || {});
       const variables = Object.keys(flow.variables || {});
@@ -1851,12 +1858,15 @@ function editWorkflowOutput(flow, trace, mark, args) {
         else options.replaceChildren(mode.value === "text" ? field("固定文本", text) : field("固定 JSON", value));
       };
       mode.addEventListener("change", showSource);
-      showSource();
       const remove = button("删除字段", () => { readRows.delete(row); row.remove(); refreshPreview(); }, "small danger");
       const label = node("small", "subtle");
       const sourceDetails = node("details", "output-source", node("summary", "", "来源设置"),
         node("div", "form-stack", field("值来源", mode), options));
       sourceDetails.open = !initial.name;
+      if (sourceDetails.open) showSource();
+      sourceDetails.addEventListener("toggle", () => {
+        if (sourceDetails.open && !options.childElementCount) showSource();
+      });
       const row = node("section", "binding output-field-row", node("div", "output-field-heading", field("输出字段名", name, "", true), remove),
         label, sourceDetails);
       rows.append(row);
@@ -1878,18 +1888,18 @@ function editWorkflowOutput(flow, trace, mark, args) {
         catch { throw new Error("「" + key + "」的固定 JSON 格式有误。"); }
       }
       readRows.set(row, { name, read });
-      const refresh = () => {
+      const refresh = (previewNow = true) => {
         const path = from?.pointer || from?.field;
         label.textContent = mode.value === "step" && from ? from.step + (path ? " · " + path : " · " + from.output)
           : mode.value === "input" ? inputName.value : mode.value === "variable" ? variableName.value : "";
-        refreshPreview();
+        if (previewNow) refreshPreview();
       };
       row.addEventListener("input", refresh);
       row.addEventListener("change", refresh);
-      refresh();
+      refresh(refreshImmediately);
       return name;
     }
-    for (const field of flow.output || []) addField(field);
+    for (const field of flow.output || []) addField(field, false);
     const apply = button("应用输出设置", () => {
       try {
         const fields = mode.value === "custom" ? [...readRows.values()].map(({ read }) => read()) : [];
@@ -1906,8 +1916,9 @@ function editWorkflowOutput(flow, trace, mark, args) {
       for (const entry of fields) {
         const name = nextAvailableName(entry.key.trim() || "result", taken);
         taken.add(name);
-        addField({ name, from: { step, output: "json", pointer: entry.pointer } });
+        addField({ name, from: { step, output: "json", pointer: entry.pointer } }, false);
       }
+      refreshPreview();
     } });
     const custom = node("div", "form-stack",
       bulk || node("p", "caption", "先试运行步骤，就能从样例里批量勾选字段。"),
