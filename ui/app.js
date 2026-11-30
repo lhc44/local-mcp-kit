@@ -417,7 +417,24 @@ function parameterEditor(inputs, options = {}) {
   return {
     element: node("div", "", rows, button("＋ 添加参数", () => { addRow().focus(); options.changed?.(); }, "small")),
     read: () => readParams(rows),
+    add: addRow,
   };
+}
+
+function nextAvailableName(base, used) {
+  if (!used.has(base)) return base;
+  for (let number = 2; ; number++) {
+    const suffix = "_" + number;
+    const name = base.slice(0, 64 - suffix.length) + suffix;
+    if (!used.has(name)) return name;
+  }
+}
+
+function workflowNameFromTitle(title, used) {
+  let base = title.normalize("NFKC").toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "");
+  if (!base) base = "workflow";
+  else if (!/^[a-z]/.test(base)) base = "workflow_" + base;
+  return nextAvailableName(base.slice(0, 64), used);
 }
 
 function checkIdentity(name, description) {
@@ -880,8 +897,14 @@ function editFlow(original) {
 function renderFlowEditor() {
   const editor = state.editor;
   const flow = editor.flow;
-  const name = input(flow.name, "如 text_pipeline");
+  const title = input(flow.title || flow.name, "如 查询人员与角色");
+  const name = input(flow.name);
   name.readOnly = Boolean(editor.before);
+  const usedNames = () => new Set([...state.config.tools, ...state.config.flows]
+    .map(entry => entry.name).filter(key => key !== editor.before));
+  const refreshNamePreview = () => { name.placeholder = workflowNameFromTitle(title.value, usedNames()); };
+  refreshNamePreview();
+  title.addEventListener("input", refreshNamePreview);
   const description = input(flow.description, "说明工作流的用途");
   const timeout = input(flow.timeoutSeconds || "", "默认 120", "number");
   const example = textarea(flow.example ? pretty(flow.example) : "", '{"text":"示例文本"}', 3, "code");
@@ -894,6 +917,27 @@ function renderFlowEditor() {
   };
   const params = parameterEditor(flow.inputs, { changed: mark });
   const errors = errorBox();
+  function exposeInput(key, param) {
+    try {
+      const inputs = params.read();
+      const existing = inputs[key];
+      const compatibleType = existing?.type === param.type || (param.type === "number" && existing?.type === "integer");
+      if (compatibleType && (param.optional || !existing.optional || Object.hasOwn(existing, "default"))) {
+        flow.inputs = inputs;
+        showError(errors);
+        return key;
+      }
+      const available = nextAvailableName(key, new Set(Object.keys(inputs)));
+      params.add(available, param);
+      flow.inputs = params.read();
+      showError(errors);
+      return available;
+    } catch (err) {
+      showError(errors, err);
+      metadata.open = inputSettings.open = true;
+      return "";
+    }
+  }
   const toolOptions = state.config.tools.map(tool => [tool.name, tool.name + " · " + kindNames[tool.kind]]);
   const getTool = step => state.config.tools.find(tool => tool.name === step.tool);
   const canvas = node("div", "canvas");
@@ -906,7 +950,8 @@ function renderFlowEditor() {
 
 
   function update() {
-    flow.name = name.value.trim();
+    flow.title = title.value.trim();
+    flow.name = name.value.trim() || workflowNameFromTitle(flow.title, usedNames());
     flow.description = description.value.trim();
     flow.inputs = params.read();
     if (timeout.value) flow.timeoutSeconds = Number(timeout.value);
@@ -922,7 +967,7 @@ function renderFlowEditor() {
       showError(errors, err);
     }
   }
-  [name, description, timeout, example].forEach(control => control.addEventListener("input", mark));
+  [title, name, description, timeout, example].forEach(control => control.addEventListener("input", mark));
   params.element.addEventListener("change", refreshInspector);
 
   function choose(index) {
@@ -1081,7 +1126,7 @@ function renderFlowEditor() {
     } else {
       step.with ||= {};
       const bindings = Object.entries(tool?.inputs || {}).filter(([key]) => key !== step.loop?.input).map(([key, param]) =>
-        bindingEditor(flow, editor.selected, step, key, param, mark, trace));
+        bindingEditor(flow, editor.selected, step, key, param, mark, trace, exposeInput));
       settings = node("div", "form-stack", node("p", "", tool?.description),
         step.loop && loopFields(flow, editor.selected, step, tool, mark, () => { drawFlow(); drawInspector(); }),
         gateFields(flow, editor.selected, step, () => { mark(); drawFlow(); }),
@@ -1267,7 +1312,14 @@ function renderFlowEditor() {
   const build = () => {
     if (!checkRequired(metadata)) return null;
     update();
-    checkIdentity(flow.name, flow.description);
+    if (!validName.test(flow.name)) {
+      reportFieldError(name, "调用标识需以小写字母开头，可包含数字、下划线或连字符，最多 64 位。");
+      return null;
+    }
+    if (usedNames().has(flow.name)) {
+      reportFieldError(name, "此调用标识已被使用，请修改或留空自动生成。");
+      return null;
+    }
     if (example.value.trim()) flow.example = json(example.value);
     else delete flow.example;
     if (!flow.steps.length) throw new Error("请至少放入一块积木。");
@@ -1307,6 +1359,7 @@ function renderFlowEditor() {
       if (!editor.before) metadata.open = false;
       editor.before = flow.name;
       editor.dirty = false;
+      name.value = flow.name;
       name.readOnly = true;
       editorHeading.querySelector("h1").textContent = entryTitle(flow);
     } catch (err) {
@@ -1315,12 +1368,16 @@ function renderFlowEditor() {
       saveFlow.disabled = false;
     }
   }, "primary");
+  const inputSettings = node("details", "", node("summary", "", "工作流输入参数"), params.element,
+    field("试运行示例参数（JSON）", example));
   const metadata = node("details", "panel flow-header",
     node("summary", "", "工作流设置"),
     node("div", "form-stack flow-metadata",
-      node("div", "grid-three", field("工作流名称", name, "", true), field("工作流说明", description, "", true), field("总超时秒数", timeout)),
-      node("details", "", node("summary", "", "工作流输入参数"), params.element,
-        field("试运行示例参数（JSON）", example))));
+      node("div", "grid-two", field("工作流名称", title, "支持中文，也可以用英文单词、空格和大小写。", true),
+        field("工作流说明", description, "", true)),
+      inputSettings,
+      node("details", "", node("summary", "", "高级设置"),
+        node("div", "grid-two", field("MCP 调用标识", name, "留空时自动生成。"), field("总超时秒数", timeout)))));
   metadata.open = !editor.before;
   const arrange = button("自动排列", () => {
     flow.steps.forEach(step => delete step.position);
@@ -1513,12 +1570,11 @@ function loopFields(flow, index, step, tool, mark, refresh) {
     field("列表来源", source), fields, node("small", "subtle", "依次执行，最多 50 项。结果按顺序返回为 JSON 数组。"));
 }
 
-function bindingEditor(flow, index, step, key, param, mark, trace) {
+function bindingEditor(flow, index, step, key, param, mark, trace, exposeInput) {
   const earlier = flow.steps.slice(0, index);
   const current = step.with[key];
   const kind = current?.variable ? "variable" : current?.input ? "input" : current?.step ? "output" : current === undefined ? "" : "literal";
-  const choices = [["", param.optional ? "省略此参数" : "选择数据来源"], ["literal", "固定值"]];
-  if (Object.keys(flow.inputs || {}).length || kind === "input") choices.push(["input", "工作流输入"]);
+  const choices = [["", param.optional ? "省略此参数" : "选择数据来源"], ["input", "工作流输入（调用时填写）"], ["literal", "固定值"]];
   if (Object.keys(flow.variables || {}).length || kind === "variable") choices.push(["variable", "工作流变量"]);
   if (earlier.length || kind === "output") choices.push(["output", "前序步骤输出"]);
   const mode = select(choices, kind);
@@ -1553,7 +1609,17 @@ function bindingEditor(flow, index, step, key, param, mark, trace) {
       if (selected && !candidates.some(([name]) => name === selected)) choices.push([selected, selected + "（请重新绑定）"]);
       const choose = select(choices, selected);
       choose.addEventListener("change", () => assign(choose.value ? { [source]: choose.value } : undefined));
-      options.append(field(label, choose));
+      if (isVariable || candidates.length || selected) options.append(field(label, choose));
+      if (!isVariable) {
+        const bindInput = button("设为工作流输入", () => {
+          const name = exposeInput(key, param);
+          if (!name) return;
+          assign({ input: name });
+          fields();
+          options.querySelector("select")?.focus();
+        }, "small");
+        options.append(bindInput);
+      }
     }
     if (mode.value === "output") {
       options.append(stepOutputFields(earlier, previous, assign, trace, param.type === "string" ? "stdout" : "json"));
