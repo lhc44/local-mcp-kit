@@ -372,14 +372,19 @@ function renderTools() {
 }
 
 function readParams(rows) {
-  const entries = {};
+  const entries = Object.create(null);
   for (const row of rows.children) {
-    const controls = row.querySelectorAll("input, select");
-    const [name, type, description] = Array.from(controls, el => el.value.trim());
+    const [name, type, mode, description] = Array.from(row.querySelectorAll(".param-row input, .param-row select"), el => el.value.trim());
     if (!validName.test(name)) throw new Error("参数名需以小写字母开头，可包含数字、下划线或连字符。");
     if (Object.hasOwn(entries, name)) throw new Error("重复参数：" + name);
     entries[name] = { type };
     if (description) entries[name].description = description;
+    if (mode !== "required") entries[name].optional = true;
+    if (mode === "default") {
+      const control = row.querySelector(".param-default input, .param-default select, .param-default textarea");
+      try { entries[name].default = toolValue(control.value, type); }
+      catch (err) { throw new Error("请检查「" + name + "」的默认值。" + err.message); }
+    }
   }
   return entries;
 }
@@ -390,8 +395,20 @@ function parameterEditor(inputs, options = {}) {
     const n = input(name, "如 text");
     const t = select(Object.entries(valueTypes), data.type);
     const d = input(data.description, "参数说明");
-    const row = node("div", "param-row", field("参数名", n, "", true), field("类型", t, "", true), field("说明", d),
-      button("×", () => { row.remove(); options.changed?.(); }, "small danger", "删除参数"));
+    const mode = select([["required", "必填"], ["optional", "选填"], ["default", "选填并设默认值"]],
+      data.optional ? (Object.hasOwn(data, "default") ? "default" : "optional") : "required");
+    const defaultField = node("div", "param-default");
+    const row = node("div", "param-card", node("div", "param-row", field("参数名", n, "", true), field("类型", t, "", true),
+      field("是否必填", mode), field("说明", d), button("×", () => { row.remove(); options.changed?.(); }, "small danger", "删除参数")), defaultField);
+    const showDefault = value => {
+      const control = typeof value === "string" && value.includes("\n") && t.value === "string" ? textarea(value) : valueControl(t.value, value);
+      defaultField.replaceChildren(field("省略时的默认值", control, t.value === "string" ? "可以留空，表示默认传入空字符串。" : ""));
+    };
+    const updateMode = () => { defaultField.hidden = mode.value !== "default"; };
+    showDefault(data.default);
+    updateMode();
+    t.addEventListener("input", () => showDefault());
+    mode.addEventListener("input", updateMode);
     row.addEventListener("input", () => options.changed?.());
     rows.append(row);
     return n;
@@ -667,7 +684,13 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
       const value = saved ? (Object.hasOwn(saved, name) ? saved[name] : undefined)
         : entry.example?.[name] ?? (entry.name === "text_pipeline" && name === "text" ? "你好   local MCP" : undefined);
       const control = param.type === "string" && (typeof value === "string" && value.includes("\n")) ? textarea(value, "", 5) : valueControl(param.type, value);
-      return [name, param, control];
+      const include = param.optional ? input("", "", "checkbox") : null;
+      if (include) {
+        include.checked = value !== undefined;
+        control.disabled = !include.checked;
+        include.addEventListener("input", () => { control.disabled = !include.checked; });
+      }
+      return [name, param, control, include];
     });
     const error = errorBox();
     const csv = controls.find(([name, param]) => name === "statement" && param.type === "string");
@@ -680,6 +703,11 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
           if (!selected) return;
           if (selected.size > 32768) throw new Error("CSV 不能超过 32 KiB。");
           csv[2].value = await selected.text();
+          if (csv[3]) {
+            csv[3].checked = true;
+            csv[2].disabled = false;
+          }
+          refresh();
           showError(error);
         } catch (err) {
           showError(error, err);
@@ -690,7 +718,8 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
     const steps = node("div", "form-stack");
     const detail = node("div", "form-stack");
     const resultPane = node("section", "form-stack", result, detail);
-    const readArgs = () => Object.fromEntries(controls.map(([name, param, ctrl]) => [name, toolValue(ctrl.value, param.type)]));
+    const readArgs = () => Object.fromEntries(controls.filter(([, , , include]) => !include || include.checked)
+      .map(([name, param, ctrl]) => [name, toolValue(ctrl.value, param.type)]));
     const preview = !isFlow && entry.kind !== "mysql" ? commandPreviewPane() : null;
     const override = entry.shell ? textarea(entry.command, "", 4, "code") : null;
     const toolForRun = () => override ? { ...entry, command: override.value } : entry;
@@ -700,8 +729,13 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
       node("div", "form-stack", file && field("从 CSV 文件读取对账单", file),
         options.notice && node("p", "notice", options.notice),
         options.draft && node("p", "caption", "正在试运行未保存的草稿。"),
-        ...controls.map(([name, param, control]) => field(name, control,
-          [param.description, param.type === "string" && "留空时传入空字符串。"].filter(Boolean).join(" "), true)),
+        ...controls.map(([name, param, control, include]) => {
+          const hint = [param.description, include ? (Object.hasOwn(param, "default")
+            ? "省略时使用默认值 " + JSON.stringify(param.default) + "。" : "取消勾选即省略。")
+            : param.type === "string" && "留空时传入空字符串。"].filter(Boolean).join(" ");
+          return node("div", "run-parameter", field(name, control, hint, !include),
+            include && node("label", "check-label", include, " 传入 " + name + "（选填）"));
+        }),
         override && field("本次运行的最终命令", override, "可临时修改，修改只用于这次试运行。", true),
         !controls.length && !override && node("p", "caption", "此工具无需输入参数。"), error),
       preview?.element);
@@ -751,7 +785,8 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
       let args, draft = config;
       try {
         args = Object.create(null);
-        for (const [name, param, ctrl] of controls) {
+        for (const [name, param, ctrl, include] of controls) {
+          if (include && !include.checked) continue;
           try {
             args[name] = toolValue(ctrl.value, param.type);
           } catch {
@@ -1469,7 +1504,7 @@ function bindingEditor(flow, index, step, key, param, mark) {
   const earlier = flow.steps.slice(0, index);
   const current = step.with[key];
   const kind = current?.variable ? "variable" : current?.input ? "input" : current?.step ? "output" : current === undefined ? "" : "literal";
-  const choices = [["", "选择数据来源"], ["literal", "固定值"]];
+  const choices = [["", param.optional ? "省略此参数" : "选择数据来源"], ["literal", "固定值"]];
   if (Object.keys(flow.inputs || {}).length || kind === "input") choices.push(["input", "工作流输入"]);
   if (Object.keys(flow.variables || {}).length || kind === "variable") choices.push(["variable", "工作流变量"]);
   if (earlier.length || kind === "output") choices.push(["output", "前序步骤输出"]);
@@ -1540,7 +1575,7 @@ function bindingEditor(flow, index, step, key, param, mark) {
   mode.addEventListener("change", () => { assign(undefined); fields(); });
   fields();
   return node("div", "binding", node("div", "", node("code", "", key), node("span", "subtle", " · " + valueTypes[param.type])),
-    field("数据来源", mode), options);
+    field("数据来源", mode, "", !param.optional), options);
 }
 
 function renderClients() {
@@ -2043,6 +2078,9 @@ function editQuery(original, connectionName, preset) {
     const order = input((source.bind || []).join(", "), "如 order_id, status");
     const parameters = parameterEditor(source.inputs, { changed: () => { editor.dirty = true; } });
     const timeout = input(source.timeoutSeconds || "", "默认 20", "number");
+    const maxRows = input(source.maxRows ?? "", "默认 200", "number");
+    const maxBytes = input(source.maxResultBytes ?? "", "默认 65536", "number");
+    maxRows.min = maxBytes.min = "0";
     const error = errorBox();
     const build = () => {
       const toolName = name.value.trim();
@@ -2050,6 +2088,12 @@ function editQuery(original, connectionName, preset) {
       const query = { name: toolName, title: displayName.value.trim(), kind: "mysql", description: description.value.trim(), connection: connection.value,
         sql: sql.value, inputs: parameters.read(), bind: order.value.split(",").map(v => v.trim()).filter(Boolean) };
       if (timeout.value) query.timeoutSeconds = Number(timeout.value);
+      for (const [key, control, label] of [["maxRows", maxRows, "返回行数上限"], ["maxResultBytes", maxBytes, "结果大小上限"]]) {
+        if (control.value === "") continue;
+        const limit = Number(control.value);
+        if (!Number.isSafeInteger(limit) || limit < 0) throw new Error(label + "必须是非负整数。填 0 表示不限。");
+        query[key] = limit;
+      }
       if (!original && preset) {
         for (const key of ["localOnly", "group", "tags", "resources"]) {
           if (preset[key] !== undefined) query[key] = preset[key];
@@ -2087,9 +2131,11 @@ function editQuery(original, connectionName, preset) {
       field("工具说明", description, "", true),
       field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
-      field("SQL 参数顺序", order, "按问号出现顺序填写参数名，用逗号分隔。没有问号时留空。"),
+      field("SQL 参数顺序", order, "按问号出现顺序填写参数名，用逗号分隔。省略没有默认值的选填参数时，对应问号绑定为 NULL。"),
       preset?.localOnly && node("p", "caption", "导入的查询默认仅本机使用。试运行确认后，可在「分组与发布」中发布给 MCP。"),
-      node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout))));
+      node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout),
+        node("div", "grid-two", field("返回行数上限", maxRows, "默认 200 行。填 0 不限行数。"),
+          field("结果大小上限（字节）", maxBytes, "默认 65,536 字节。填 0 不限大小。")))));
     for (const event of ["input", "change"]) form.addEventListener(event, () => { editor.dirty = true; });
     return toolEditorLayout(original ? "编辑 MySQL 查询" : "添加 MySQL 查询", editor, form, [error, trial, commit]);
   }, Boolean(preset));

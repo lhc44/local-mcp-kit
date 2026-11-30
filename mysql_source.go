@@ -19,7 +19,10 @@ import (
 	mysql "github.com/go-sql-driver/mysql"
 )
 
-const maxQueryRows = 200
+const (
+	defaultQueryRows  = 200
+	defaultQueryBytes = 64 << 10
+)
 
 var mysqlHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
 var variableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
@@ -183,6 +186,9 @@ func (tool Tool) validateMySQL() error {
 	if len(tool.Bind) > 128 {
 		return errors.New("MySQL supports at most 128 bound parameters")
 	}
+	if (tool.MaxRows != nil && *tool.MaxRows < 0) || (tool.MaxResultBytes != nil && *tool.MaxResultBytes < 0) {
+		return errors.New("maxRows and maxResultBytes must be non-negative; 0 disables the limit")
+	}
 	return validateTimeout(tool.Timeout)
 }
 
@@ -196,7 +202,12 @@ func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLC
 	}
 	bound := make([]any, 0, len(tool.Bind))
 	for _, name := range tool.Bind {
-		value := values[name]
+		argument, provided := values[name]
+		if !provided {
+			bound = append(bound, nil)
+			continue
+		}
+		value := argument.text
 		switch tool.Inputs[name].Type {
 		case "integer":
 			number, _ := strconv.ParseInt(value, 10, 64)
@@ -233,14 +244,21 @@ func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLC
 	}
 	defer rows.Close()
 
-	result, err := mysqlRows(rows)
+	maxRows, maxBytes := defaultQueryRows, defaultQueryBytes
+	if tool.MaxRows != nil {
+		maxRows = *tool.MaxRows
+	}
+	if tool.MaxResultBytes != nil {
+		maxBytes = *tool.MaxResultBytes
+	}
+	result, err := mysqlRows(rows, maxRows, maxBytes)
 	if err != nil {
 		return failure(err)
 	}
 	return Result{Stdout: string(result), ExitCode: 0}
 }
 
-func mysqlRows(rows *sql.Rows) ([]byte, error) {
+func mysqlRows(rows *sql.Rows, maxRows, maxBytes int) ([]byte, error) {
 	columns, err := rows.ColumnTypes()
 	if err != nil {
 		return nil, err
@@ -260,8 +278,8 @@ func mysqlRows(rows *sql.Rows) ([]byte, error) {
 	records := make([]json.RawMessage, 0)
 	size := 0
 	for rows.Next() {
-		if len(records) == maxQueryRows {
-			return nil, fmt.Errorf("query returned more than %d rows; use LIMIT or an aggregate", maxQueryRows)
+		if maxRows > 0 && len(records) == maxRows {
+			return nil, fmt.Errorf("query returned more than %d rows; use LIMIT or change maxRows", maxRows)
 		}
 		if err := rows.Scan(pointers...); err != nil {
 			return nil, err
@@ -281,12 +299,14 @@ func mysqlRows(rows *sql.Rows) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		size += len(encoded) + 1
-		if len(records) == 0 {
-			size += len(encoded)
-		}
-		if size > maxOutput {
-			return nil, errors.New("query result exceeds 64 KiB; select fewer rows or columns")
+		if maxBytes > 0 {
+			size += len(encoded) + 1
+			if len(records) == 0 {
+				size += len(encoded)
+			}
+			if size > maxBytes {
+				return nil, querySizeError(maxBytes)
+			}
 		}
 		records = append(records, encoded)
 	}
@@ -298,8 +318,12 @@ func mysqlRows(rows *sql.Rows) ([]byte, error) {
 		first = records[0]
 	}
 	data, err := json.Marshal(map[string]any{"rows": records, "row_count": len(records), "first": first})
-	if len(data) > maxOutput {
-		return nil, errors.New("query result exceeds 64 KiB; select fewer rows or columns")
+	if maxBytes > 0 && len(data) > maxBytes {
+		return nil, querySizeError(maxBytes)
 	}
 	return data, err
+}
+
+func querySizeError(maxBytes int) error {
+	return fmt.Errorf("query result exceeds %d bytes; select fewer rows or columns or change maxResultBytes", maxBytes)
 }

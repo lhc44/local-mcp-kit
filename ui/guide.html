@@ -63,6 +63,7 @@ json
 --month
 {{input.month}}</pre>
       <p>程序、<code>--format json</code> 和 <code>--month</code> 都由注册表固定。调用者只提供 <code>month</code>。如果程序从标准输入接收数据，在高级选项的 stdin 模板里写 <code>{{input.text}}</code>，再声明同名参数。</p>
+      <p>工具和工作流的参数都可以设为「选填」或「选填并设默认值」。试运行时取消勾选即可省略该参数。没有默认值时，命令模板的对应占位符为空字符串。</p>
     </section>
     <section class="panel panel-pad form-stack" id="flow">
       <h2>编排和接入 MCP 客户端</h2>
@@ -94,6 +95,8 @@ json
       <p>也可以到「工具库 → 导入工具 JSON」选「MySQL 查询」，复制 AI 提示词并提供相关表结构。粘贴生成的 JSON、选择已保存的连接，草稿即可带入 SQL、入参和绑定顺序，供你试运行后保存。</p>
       <pre>SELECT total_cents FROM orders WHERE id = ?</pre>
       <p>上例需要一个整数入参 <code>order_id</code>，在 SQL 参数顺序中填 <code>order_id</code>。查询使用只读事务。</p>
+      <p>选填参数省略且没有默认值时，SQL 绑定值为 <code>NULL</code>。如需在省略时查询所有订单，可改用 <code>WHERE (? IS NULL OR id = ?)</code>，并在参数顺序中填 <code>order_id, order_id</code>。</p>
+      <p>查询的「高级选项」可设置行数和结果字节上限。留空时分别为 200 行和 65,536 字节，各填 <code>0</code> 即可关闭。SQL 自带的 <code>LIMIT</code> 仍然生效。</p>
     </section>
     <section class="panel panel-pad form-stack" id="loop">
       <h2>用积木安排步骤和变量</h2>

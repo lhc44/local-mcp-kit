@@ -26,8 +26,10 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 var slotPattern = regexp.MustCompile(`\{\{input\.([a-z][a-z0-9_-]{0,63})\}\}`)
 
 type Parameter struct {
-	Type        string `json:"type"`
-	Description string `json:"description,omitempty"`
+	Type        string          `json:"type"`
+	Description string          `json:"description,omitempty"`
+	Optional    bool            `json:"optional,omitempty"`
+	Default     json.RawMessage `json:"default,omitempty"`
 }
 
 type EntryOptions struct {
@@ -57,23 +59,25 @@ func (entry EntryOptions) validate() error {
 
 type Tool struct {
 	EntryOptions
-	Name        string               `json:"name"`
-	Description string               `json:"description"`
-	Inputs      map[string]Parameter `json:"inputs,omitempty"`
-	Kind        string               `json:"kind"`
-	Target      string               `json:"target,omitempty"`
-	Connection  string               `json:"connection,omitempty"`
-	SQL         string               `json:"sql,omitempty"`
-	Bind        []string             `json:"bind,omitempty"`
-	Shell       string               `json:"shell,omitempty"`
-	Command     string               `json:"command,omitempty"`
-	Runtime     string               `json:"runtime,omitempty"`
-	Args        []string             `json:"args,omitempty"`
-	Stdin       string               `json:"stdin,omitempty"`
-	Cwd         string               `json:"cwd,omitempty"`
-	Timeout     int                  `json:"timeoutSeconds,omitempty"`
-	Encoding    string               `json:"encoding,omitempty"`
-	Resources   []string             `json:"resources,omitempty"`
+	Name           string               `json:"name"`
+	Description    string               `json:"description"`
+	Inputs         map[string]Parameter `json:"inputs,omitempty"`
+	Kind           string               `json:"kind"`
+	Target         string               `json:"target,omitempty"`
+	Connection     string               `json:"connection,omitempty"`
+	SQL            string               `json:"sql,omitempty"`
+	Bind           []string             `json:"bind,omitempty"`
+	MaxRows        *int                 `json:"maxRows,omitempty"`
+	MaxResultBytes *int                 `json:"maxResultBytes,omitempty"`
+	Shell          string               `json:"shell,omitempty"`
+	Command        string               `json:"command,omitempty"`
+	Runtime        string               `json:"runtime,omitempty"`
+	Args           []string             `json:"args,omitempty"`
+	Stdin          string               `json:"stdin,omitempty"`
+	Cwd            string               `json:"cwd,omitempty"`
+	Timeout        int                  `json:"timeoutSeconds,omitempty"`
+	Encoding       string               `json:"encoding,omitempty"`
+	Resources      []string             `json:"resources,omitempty"`
 }
 
 type Flow struct {
@@ -265,6 +269,14 @@ func validateEntry(name, description string, inputs map[string]Parameter, seen m
 		if !namePattern.MatchString(key) || !slices.Contains([]string{"string", "integer", "number", "boolean"}, p.Type) {
 			return fmt.Errorf("%s: invalid parameter %q or unsupported type %q", name, key, p.Type)
 		}
+		if len(p.Default) != 0 {
+			if !p.Optional {
+				return fmt.Errorf("%s: default value requires optional parameter %q", name, key)
+			}
+			if _, err := parameterText(p.Default, p.Type); err != nil {
+				return fmt.Errorf("%s: default value for parameter %q: %w", name, key, err)
+			}
+		}
 	}
 	return nil
 }
@@ -279,7 +291,7 @@ func (tool Tool) validate() error {
 	if tool.Kind == "mysql" {
 		return tool.validateMySQL()
 	}
-	if tool.Connection != "" || tool.SQL != "" || len(tool.Bind) != 0 {
+	if tool.Connection != "" || tool.SQL != "" || len(tool.Bind) != 0 || tool.MaxRows != nil || tool.MaxResultBytes != nil {
 		return errors.New("SQL settings require a MySQL tool")
 	}
 	switch tool.Kind {
@@ -352,7 +364,7 @@ func (flow Flow) validate(tools map[string]Tool) error {
 		return fmt.Errorf("at most %d workflow variables are supported", maxVariables)
 	}
 	for name, variable := range flow.Variables {
-		if !namePattern.MatchString(name) || !slices.Contains([]string{"string", "integer", "number", "boolean"}, variable.Type) {
+		if !namePattern.MatchString(name) || !slices.Contains([]string{"string", "integer", "number", "boolean"}, variable.Type) || variable.Optional || len(variable.Default) != 0 {
 			return fmt.Errorf("invalid workflow variable %q or type %q", name, variable.Type)
 		}
 	}
@@ -397,8 +409,8 @@ func (flow Flow) validate(tools map[string]Tool) error {
 				return fmt.Errorf("step %s loop: %w", step.ID, err)
 			}
 		}
-		for key := range tool.Inputs {
-			if step.Loop != nil && step.Loop.Input == key {
+		for key, parameter := range tool.Inputs {
+			if parameter.Optional || (step.Loop != nil && step.Loop.Input == key) {
 				continue
 			}
 			if _, ok := step.With[key]; !ok {

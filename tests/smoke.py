@@ -172,8 +172,24 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         "name": "normalize_batch", "description": "Normalize a batch", "template": "Normalize these texts",
         "tool": "batch_normalize",
     })
+    catalog["tools"].append({
+        "name": "optional_values", "kind": "cli", "description": "Echo typed MCP inputs",
+        "target": str(EXE), "args": ["demo", "normalize"],
+        "stdin": "{{input.prefix}}|{{input.count}}|{{input.enabled}}|{{input.label}}",
+        "inputs": {"prefix": {"type": "string"},
+                   "count": {"type": "integer", "optional": True, "default": 25},
+                   "enabled": {"type": "boolean", "optional": True, "default": False},
+                   "label": {"type": "string", "optional": True}},
+    })
+    catalog["flows"].append({
+        "name": "optional_flow", "description": "Pass optional inputs to a tool",
+        "inputs": {"count": {"type": "integer", "optional": True, "default": 42},
+                   "label": {"type": "string", "optional": True}},
+        "steps": [{"id": "echo", "tool": "optional_values", "with": {"prefix": "流程",
+                  "count": {"input": "count"}, "label": {"input": "label"}}}],
+    })
     run("catalog", "apply", "-", data=json.dumps(catalog))
-    assert json.loads(run("catalog", "export"))["flows"][-1] == catalog["flows"][-1]
+    assert json.loads(run("catalog", "export"))["flows"][-2:] == catalog["flows"][-2:]
     batch_args = {"list": json.dumps([{"value": "  中文  示例  "}, {"value": "two   words"}])}
     batch = json.loads(run("/batch_normalize", "--input", "-", data=json.dumps(batch_args)))
     assert batch["completedSteps"] == ["array", "store", "each"]
@@ -200,6 +216,23 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         c.send("notifications/initialized")
         listed = c.request(2, "tools/list")["result"]["tools"]
         assert {"local_cli", "normalize_text", "word_count", "text_pipeline"} <= {t["name"] for t in listed}
+        definitions = {tool["name"]: tool["inputSchema"] for tool in listed}
+        optional = definitions["optional_values"]
+        assert optional["required"] == ["prefix"]
+        assert optional["properties"]["enabled"] == {"type": "boolean", "default": False}
+        assert optional["properties"]["label"] == {"type": "string"}
+        assert "required" not in definitions["optional_flow"]
+        for name, arguments, expected in [
+            ("optional_values", {"prefix": "直接"}, "直接|25|false|"),
+            ("optional_values", {"prefix": "直接", "count": 0, "enabled": True, "label": "中文"}, "直接|0|true|中文"),
+            ("optional_flow", {}, "流程|42|false|"),
+            ("optional_flow", {"count": 0, "label": "覆盖"}, "流程|0|false|覆盖"),
+        ]:
+            response = c.request("optional", "tools/call", {"name": name, "arguments": arguments})["result"]
+            assert not response["isError"], response
+            assert json.loads(response["structuredContent"]["stdout"]) == {"normalized": expected}
+        missing = c.request("required", "tools/call", {"name": "optional_values"})["result"]
+        assert missing["isError"] and "missing required argument" in missing["structuredContent"]["error"]
         result = c.request(3, "tools/call", {"name": "normalize_text", "arguments": {"text": PHRASE}})
         assert json.loads(result["result"]["structuredContent"]["stdout"]) == {"normalized": PHRASE}
         failed = c.request(4, "tools/call", {"name": "word_count", "arguments": {"text": False}})
