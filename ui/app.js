@@ -1097,7 +1097,8 @@ function renderFlowEditor() {
     }, "small danger");
     const heading = node("div", "panel-head", node("h2", "", "步骤设置"), remove);
     const identity = node("details", "step-identity", node("summary", "", "步骤 ID"), field("步骤 ID", stepName, "", true), renameError);
-    inspector.replaceChildren(heading, node("strong", "inspector-title", blockTitle(step)), settings, identity);
+    const tryStep = button("试运行到此步", () => runWorkflow(editor.selected + 1), "small");
+    inspector.replaceChildren(heading, node("strong", "inspector-title", blockTitle(step)), tryStep, settings, identity);
   }
 
   const loopTool = state.config.tools.find(tool => Object.keys(tool.inputs || {}).length);
@@ -1272,11 +1273,15 @@ function renderFlowEditor() {
     if (!flow.steps.length) throw new Error("请至少放入一块积木。");
     return withEntry("flows", flow, editor.before);
   };
-  const run = button("试运行", () => {
+  function runWorkflow(stepCount) {
     try {
       const config = build();
       if (!config) return;
-      tryRun(config, flow, id => {
+      const partial = stepCount !== undefined;
+      const trial = partial ? { ...flow, steps: flow.steps.slice(0, stepCount), output: undefined } : flow;
+      const trialConfig = partial ? { ...config, flows: config.flows.map(item => item.name === flow.name ? trial : item) } : config;
+      const notice = partial ? "本次试运行到步骤 " + trial.steps.at(-1).id + " 为止。" : undefined;
+      tryRun(trialConfig, trial, id => {
         const index = flow.steps.findIndex(step => step.id === id);
         if (index >= 0) {
           choose(index);
@@ -1286,11 +1291,12 @@ function renderFlowEditor() {
         if (step) trace.set(step.id, step);
         else trace.clear();
         if (editor.mode === "blocks") drawBlocks();
-      });
+      }, { notice });
     } catch (err) {
       showError(errors, err);
     }
-  });
+  }
+  const run = button("试运行", () => runWorkflow());
   const saveFlow = button("保存工作流", async () => {
     saveFlow.disabled = true;
     showError(errors);
