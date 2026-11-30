@@ -306,6 +306,45 @@ async function streamDebug(config, name, args, onStep, signal) {
   return result;
 }
 
+function recordStorageControls(kind, refresh) {
+  const picker = input("", "", "file");
+  picker.accept = ".json,application/json";
+  picker.hidden = true;
+  const usage = node("small", "caption");
+  usage.style.overflowWrap = "anywhere";
+  usage.setAttribute("role", "status");
+  const error = errorBox();
+  const restore = button("导入旧记录", () => picker.click(), "small");
+  const loadUsage = async () => {
+    try {
+      const storage = (await api("record-storage"))[kind];
+      const bytes = storage.bytes.toLocaleString() + " 字节";
+      usage.textContent = "占用 " + bytes + " · " + storage.path;
+    } catch (err) {
+      usage.textContent = "无法读取文件占用。";
+    }
+  };
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    picker.value = "";
+    if (!file) return;
+    restore.disabled = true;
+    showError(error);
+    try {
+      if (file.size > 2 * 1024 * 1024) throw new Error("请选择不超过 2 MiB 的旧记录文件。");
+      const data = (await file.text()).replace(/^\uFEFF/, "");
+      await api("record-storage/import/" + kind, "POST", new Blob([data]));
+      await refresh();
+      toast("已合并旧记录。");
+    } catch (err) {
+      showError(error, localError(err));
+    } finally {
+      restore.disabled = false;
+    }
+  });
+  return { restore, note: node("div", "form-stack", usage, error, picker), loadUsage };
+}
+
 function renderHistory() {
   const search = input(state.historyName || "", "搜索显示名称或调用标识", "search");
   search.setAttribute("aria-label", "搜索运行记录");
@@ -353,16 +392,33 @@ function renderHistory() {
       const data = await api("history");
       if (request !== pending) return;
       runs = data;
+      clear.disabled = !runs.length;
       draw();
     } catch (err) {
       if (request === pending) list.replaceChildren(node("p", "error", localError(err)));
+    } finally {
+      if (request === pending) await storage.loadUsage();
     }
   }
 
+  const storage = recordStorageControls("history", refresh);
+  const clear = button("清空记录", async () => {
+    if (!(await confirmAction("清空运行记录？", "本工作区的运行历史和已保存的运行详情会被清除。", "清空"))) return;
+    clear.disabled = true;
+    try {
+      await api("history", "DELETE");
+      await refresh();
+    } catch (err) {
+      list.replaceChildren(node("p", "error", localError(err)));
+      clear.disabled = !runs.length;
+    }
+  }, "small danger");
+  clear.disabled = true;
   search.addEventListener("input", draw);
   kind.addEventListener("change", draw);
   status.addEventListener("change", draw);
-  content.replaceChildren(heading("运行记录", "", button("刷新", refresh)),
+  content.replaceChildren(heading("运行记录", "", storage.restore, clear, button("刷新", refresh)),
+    node("div", "panel panel-pad", storage.note),
     node("div", "toolbar history-filter", search, kind, status, count), list);
   void refresh();
 }
@@ -421,6 +477,7 @@ function renderMCPLog() {
     apply.disabled = pending || !savedMode || mode.value === savedMode;
     clear.disabled = pending || !entries.length;
     reload.disabled = pending;
+    storage.restore.disabled = pending;
     mode.disabled = pending;
     note.hidden = mode.value !== "payloads";
   };
@@ -466,9 +523,11 @@ function renderMCPLog() {
     } finally {
       pending = false;
       updateActions();
+      await storage.loadUsage();
     }
   }
 
+  const storage = recordStorageControls("mcpLog", refresh);
   const apply = button("保存日志设置", () => refresh({ mode: mode.value }), "small");
   const clear = button("清空日志", async () => {
     if (await confirmAction("清空 MCP 日志？", "本工作区已有的 MCP 报文和摘要会被清除。", "清空")) {
@@ -479,9 +538,9 @@ function renderMCPLog() {
   mode.addEventListener("change", updateActions);
   search.addEventListener("input", draw);
   type.addEventListener("change", draw);
-  content.replaceChildren(heading("MCP 日志", "查看同一工作区中客户端发出的 MCP 方法和 JSON-RPC 报文。", reload),
+  content.replaceChildren(heading("MCP 日志", "查看同一工作区中客户端发出的 MCP 方法和 JSON-RPC 报文。", storage.restore, reload),
     node("section", "panel panel-pad form-stack",
-      node("div", "mcp-log-controls", field("记录模式", mode), apply, clear), note, failure),
+      node("div", "mcp-log-controls", field("记录模式", mode), apply, clear), storage.note, note, failure),
     node("div", "toolbar history-filter mcp-log-filters", search, type, count), list);
   void refresh();
 }

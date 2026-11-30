@@ -59,6 +59,14 @@ func launchDashboard(ctx context.Context, path string, args []string, out, stder
 	if flags.NArg() != 0 || (*noOpen && *browser) {
 		return errors.New("usage: ui [--no-open | --browser]")
 	}
+	native := runtime.GOOS == "windows" && !*browser && !*noOpen
+	if native {
+		release, err := claimDesktop(ctx)
+		if err != nil || release == nil {
+			return err
+		}
+		defer release()
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -76,7 +84,6 @@ func launchDashboard(ctx context.Context, path string, args []string, out, stder
 		path: path, token: hex.EncodeToString(id), host: listener.Addr().String(),
 		origin: "http://" + listener.Addr().String(), exe: exe, runs: make(chan struct{}, 2),
 	}
-	native := runtime.GOOS == "windows" && !*browser && !*noOpen
 	if native {
 		d.desktopBoot = make(chan string, 4)
 	}
@@ -168,6 +175,9 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("GET /api/stats", d.stats)
 	mux.HandleFunc("POST /api/run", d.run)
 	mux.HandleFunc("GET /api/history", d.history)
+	mux.HandleFunc("DELETE /api/history", d.clearHistory)
+	mux.HandleFunc("GET /api/record-storage", d.recordStorage)
+	mux.HandleFunc("POST /api/record-storage/import/{kind}", d.importRecords)
 	mux.HandleFunc("GET /api/mcp-log", d.mcpLog)
 	mux.HandleFunc("PUT /api/mcp-log", d.mcpLog)
 	mux.HandleFunc("GET /api/dependencies", d.dependencies)

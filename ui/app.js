@@ -177,7 +177,7 @@ async function api(route, method = "GET", data, signal) {
   const response = await fetch("/api/" + route, {
     method, signal,
     headers: { "X-Local-MCP-Key": sessionKey, "Content-Type": "application/json" },
-    body: data === undefined ? undefined : JSON.stringify(data),
+    body: data === undefined || data instanceof Blob ? data : JSON.stringify(data),
   });
   const result = json(await response.text());
   if (!response.ok) throw new Error(result.error || "请求失败");
@@ -316,6 +316,7 @@ function toolCard(entry, isFlow = false) {
     node("div", "actions",
       button(isFlow ? "打开编排" : "编辑", () => isFlow ? editFlow(entry) : entry.kind === "mysql" ? editQuery(entry) : editTool(entry), "small"),
       button("试运行", () => tryRun(state.config, entry), "small"),
+      button("复制调用名和简介", () => copyMCPReference(entry), "small"),
       !isFlow && button("运行记录", () => page("history", entry.name), "small", entryTitle(entry) + "的运行记录"),
       button("模板与资源", () => editEntryContext(keyForEntry(isFlow), entry.name), "small"),
       button("分组与发布", () => entrySettings(entry, isFlow), "small"),
@@ -440,6 +441,20 @@ function checkIdentity(name, description) {
 function withEntry(key, entry, previous) {
   const config = copy(state.config);
   const list = config[key];
+  const renamed = key === "tools" && previous && previous !== entry.name;
+  if (renamed) {
+    if ([...list, ...config.flows].some(item => item.name === entry.name)) {
+      throw new Error("调用名已存在，请换一个名称。");
+    }
+    for (const flow of config.flows) {
+      for (const step of flow.steps) {
+        if (step.tool === previous) step.tool = entry.name;
+      }
+    }
+    for (const prompt of config.prompts || []) {
+      if (prompt.tool === previous) prompt.tool = entry.name;
+    }
+  }
   const position = list.findIndex(item => item.name === previous);
   if (position >= 0) {
     const { resources, group, tags, localOnly, title, saveDetails } = list[position];
@@ -470,7 +485,6 @@ function editTool(original, preset) {
   openToolEditor(editor => {
     const source = original || preset || {};
     const name = input(source.name, "如 normalize_text");
-    name.readOnly = Boolean(original);
     const alias = input(source.title, "如 文本整理");
     const description = input(source.description, "如 整理文本中的空白");
     const type = select(commandModes, source.shell || source.kind || state.preferences?.defaultMode || "cli");
@@ -610,7 +624,7 @@ function editTool(original, preset) {
       }
     }, "primary");
     const form = node("div", "form-stack panel panel-pad",
-      node("div", "grid-two", field("工具名称", name, toolNameHelp, true),
+      node("div", "grid-two", field("MCP 调用名", name, toolNameHelp, true),
         field("别名", alias, "选填，显示在工具名称旁，支持中文。")),
       field("工具说明", description, "", true), field("启动方式", type, "", true), targetField, commandField, argField,
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
@@ -657,8 +671,12 @@ function toolValue(value, type) {
   return parsed;
 }
 
-function valueControl(type, value) {
-  if (type === "boolean") return select([["false", "否"], ["true", "是"]], String(value ?? false));
+function valueControl(type, value, optional = false) {
+  if (type === "boolean") {
+    const choices = [["false", "否"], ["true", "是"]];
+    if (optional) choices.unshift(["", "请选择"]);
+    return select(choices, String(value ?? (optional ? "" : false)));
+  }
   if (typeof JSON.isRawJSON === "function" && JSON.isRawJSON(value)) return input(JSON.stringify(value), "设置数值");
   return input(value ?? "", type === "string" ? "输入文本" : "设置数值");
 }
@@ -697,12 +715,14 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
       const saved = options.arguments;
       const value = saved ? (Object.hasOwn(saved, name) ? saved[name] : undefined)
         : entry.example?.[name] ?? (entry.name === "text_pipeline" && name === "text" ? "你好   local MCP" : undefined);
-      const control = param.type === "string" && (typeof value === "string" && value.includes("\n")) ? textarea(value, "", 5) : valueControl(param.type, value);
+      const control = param.type === "string" && (typeof value === "string" && value.includes("\n")) ? textarea(value, "", 5) : valueControl(param.type, value, param.optional);
       const include = param.optional ? input("", "", "checkbox") : null;
       if (include) {
         include.checked = value !== undefined;
-        control.disabled = !include.checked;
-        include.addEventListener("input", () => { control.disabled = !include.checked; });
+        control.addEventListener("input", () => { include.checked = control.value !== ""; });
+        include.addEventListener("input", () => {
+          if (include.checked && param.type === "boolean" && control.value === "") control.value = "false";
+        });
       }
       return [name, param, control, include];
     });
@@ -717,10 +737,7 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
           if (!selected) return;
           if (selected.size > 32768) throw new Error("CSV 不能超过 32 KiB。");
           csv[2].value = await selected.text();
-          if (csv[3]) {
-            csv[3].checked = true;
-            csv[2].disabled = false;
-          }
+          if (csv[3]) csv[3].checked = true;
           refresh();
           showError(error);
         } catch (err) {
@@ -748,7 +765,7 @@ function tryRun(config, entry, locate, onTrace, options = {}) {
             ? "省略时使用默认值 " + JSON.stringify(param.default) + "。" : "取消勾选即省略。")
             : param.type === "string" && "留空时传入空字符串。"].filter(Boolean).join(" ");
           return node("div", "run-parameter", field(name, control, hint, !include),
-            include && node("label", "check-label", include, " 传入 " + name + "（选填）"));
+            include && node("label", "check-label", include, " 传入 " + name + "（填写后自动勾选）"));
         }),
         override && field("本次运行的最终命令", override, "可临时修改，修改只用于这次试运行。", true),
         !controls.length && !override && node("p", "caption", "此工具无需输入参数。"), error),
@@ -2269,11 +2286,16 @@ function renderStats() {
   refresh();
 }
 
+function copyMCPReference(entry) {
+  const reference = [entry.name, entry.description].filter(Boolean).join("\n");
+  return copyCommandText(reference, "调用名和简介");
+}
+
 function openPalette() {
   if (!state.config || dialog.open || confirmation.open) return;
   const tools = [...state.config.flows.map(item => [item, "工作流"]), ...state.config.tools.map(item => [item, kindNames[item.kind]])];
   openDialog("运行命令", () => {
-    const search = input("", "输入名称，如 /text_pipeline", "search");
+    const search = input("", "搜索调用名、别名或简介", "search");
     search.setAttribute("aria-label", "查找运行命令");
     const matches = node("div", "form-stack");
     let filtered = [];
@@ -2281,7 +2303,13 @@ function openPalette() {
       const query = search.value.toLowerCase().trim().replace(/^\//, "");
       filtered = tools.filter(([tool]) => [tool.name, tool.title, tool.description].join(" ").toLowerCase().includes(query));
       matches.replaceChildren(...(filtered.length ? filtered.map(([tool, label]) =>
-        button("/" + tool.name + " · " + label, () => tryRun(state.config, tool))) : [node("p", "", "没有匹配的命令。")]));
+        node("section", "panel panel-pad context-row",
+          node("div", "", node("h3", "", node("code", "", tool.name)),
+            node("p", "caption", [tool.title, label, tool.localOnly ? "仅本机" : "已发布"].filter(Boolean).join(" · ")),
+            node("p", "", tool.description)),
+          node("div", "actions",
+            button("复制调用名和简介", () => copyMCPReference(tool), "small"),
+            button("试运行", () => tryRun(state.config, tool), "small")))) : [node("p", "", "没有匹配的命令。")]));
     };
     search.addEventListener("input", draw);
     search.addEventListener("keydown", ev => {
@@ -2431,7 +2459,6 @@ function editQuery(original, connectionName, preset) {
   openToolEditor(editor => {
     const source = original || preset || {};
     const name = input(source.name, "如 query_order");
-    name.readOnly = Boolean(original);
     const alias = input(source.title, "如 按订单查金额");
     const description = input(source.description, "如 按订单号查金额");
     const connection = select(connections.map(c => [c.name, c.name]), source.connection || connectionName || connections[0].name);
@@ -2488,7 +2515,7 @@ function editQuery(original, connectionName, preset) {
       }
     }, "primary");
     const form = node("section", "panel panel-pad form-stack query-tool-form",
-      node("div", "grid-three", field("工具名称", name, toolNameHelp, true),
+      node("div", "grid-three", field("MCP 调用名", name, toolNameHelp, true),
         field("别名", alias, "选填，显示在工具名称旁，支持中文。"), field("连接", connection, "", true)),
       field("工具说明", description, "", true),
       field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),

@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
@@ -28,48 +29,54 @@ const (
 	desktopMessageWebReady   = 0x8002
 	desktopMessageWebPainted = 0x8003
 	desktopMessageWebFailed  = 0x8004
+	desktopMessageActivate   = 0x8005
 )
 
 var (
-	desktopUser32    = windows.NewLazySystemDLL("user32.dll")
-	desktopShell     = windows.NewLazySystemDLL("shell32.dll")
-	desktopGDI       = windows.NewLazySystemDLL("gdi32.dll")
-	desktopScaling   = windows.NewLazySystemDLL("shcore.dll")
-	monitorFromPoint = desktopUser32.NewProc("MonitorFromPoint")
-	getMonitorInfo   = desktopUser32.NewProc("GetMonitorInfoW")
-	getMonitorDPI    = desktopScaling.NewProc("GetDpiForMonitor")
-	getStockObject   = desktopGDI.NewProc("GetStockObject")
-	registerClass    = desktopUser32.NewProc("RegisterClassExW")
-	createWindow     = desktopUser32.NewProc("CreateWindowExW")
-	destroyWindow    = desktopUser32.NewProc("DestroyWindow")
-	defaultWindow    = desktopUser32.NewProc("DefWindowProcW")
-	getMessage       = desktopUser32.NewProc("GetMessageW")
-	postMessage      = desktopUser32.NewProc("PostMessageW")
-	translateMsg     = desktopUser32.NewProc("TranslateMessage")
-	dispatchMsg      = desktopUser32.NewProc("DispatchMessageW")
-	postQuit         = desktopUser32.NewProc("PostQuitMessage")
-	showWindow       = desktopUser32.NewProc("ShowWindow")
-	isIconic         = desktopUser32.NewProc("IsIconic")
-	foreground       = desktopUser32.NewProc("SetForegroundWindow")
-	messageBox       = desktopUser32.NewProc("MessageBoxW")
-	loadIcon         = desktopUser32.NewProc("LoadIconW")
-	loadImage        = desktopUser32.NewProc("LoadImageW")
-	loadCursor       = desktopUser32.NewProc("LoadCursorW")
-	registerMsg      = desktopUser32.NewProc("RegisterWindowMessageW")
-	setProperty      = desktopUser32.NewProc("SetPropW")
-	createMenu       = desktopUser32.NewProc("CreatePopupMenu")
-	appendMenu       = desktopUser32.NewProc("AppendMenuW")
-	destroyMenu      = desktopUser32.NewProc("DestroyMenu")
-	cursorPos        = desktopUser32.NewProc("GetCursorPos")
-	trackMenu        = desktopUser32.NewProc("TrackPopupMenu")
-	notifyIcon       = desktopShell.NewProc("Shell_NotifyIconW")
-	getClientRect    = desktopUser32.NewProc("GetClientRect")
-	moveWindow       = desktopUser32.NewProc("MoveWindow")
-	sendMessage      = desktopUser32.NewProc("SendMessageW")
-	setWindowText    = desktopUser32.NewProc("SetWindowTextW")
-	setTimer         = desktopUser32.NewProc("SetTimer")
-	killTimer        = desktopUser32.NewProc("KillTimer")
-	removeProperty   = desktopUser32.NewProc("RemovePropW")
+	desktopUser32          = windows.NewLazySystemDLL("user32.dll")
+	desktopShell           = windows.NewLazySystemDLL("shell32.dll")
+	desktopGDI             = windows.NewLazySystemDLL("gdi32.dll")
+	desktopScaling         = windows.NewLazySystemDLL("shcore.dll")
+	findDesktopWindow      = desktopUser32.NewProc("FindWindowW")
+	windowProcess          = desktopUser32.NewProc("GetWindowThreadProcessId")
+	allowDesktopForeground = desktopUser32.NewProc("AllowSetForegroundWindow")
+	allowDesktopMessage    = desktopUser32.NewProc("ChangeWindowMessageFilterEx")
+	createDesktopMutex     = windows.NewLazySystemDLL("kernel32.dll").NewProc("CreateMutexExW")
+	monitorFromPoint       = desktopUser32.NewProc("MonitorFromPoint")
+	getMonitorInfo         = desktopUser32.NewProc("GetMonitorInfoW")
+	getMonitorDPI          = desktopScaling.NewProc("GetDpiForMonitor")
+	getStockObject         = desktopGDI.NewProc("GetStockObject")
+	registerClass          = desktopUser32.NewProc("RegisterClassExW")
+	createWindow           = desktopUser32.NewProc("CreateWindowExW")
+	destroyWindow          = desktopUser32.NewProc("DestroyWindow")
+	defaultWindow          = desktopUser32.NewProc("DefWindowProcW")
+	getMessage             = desktopUser32.NewProc("GetMessageW")
+	postMessage            = desktopUser32.NewProc("PostMessageW")
+	translateMsg           = desktopUser32.NewProc("TranslateMessage")
+	dispatchMsg            = desktopUser32.NewProc("DispatchMessageW")
+	postQuit               = desktopUser32.NewProc("PostQuitMessage")
+	showWindow             = desktopUser32.NewProc("ShowWindow")
+	isIconic               = desktopUser32.NewProc("IsIconic")
+	foreground             = desktopUser32.NewProc("SetForegroundWindow")
+	messageBox             = desktopUser32.NewProc("MessageBoxW")
+	loadIcon               = desktopUser32.NewProc("LoadIconW")
+	loadImage              = desktopUser32.NewProc("LoadImageW")
+	loadCursor             = desktopUser32.NewProc("LoadCursorW")
+	registerMsg            = desktopUser32.NewProc("RegisterWindowMessageW")
+	setProperty            = desktopUser32.NewProc("SetPropW")
+	createMenu             = desktopUser32.NewProc("CreatePopupMenu")
+	appendMenu             = desktopUser32.NewProc("AppendMenuW")
+	destroyMenu            = desktopUser32.NewProc("DestroyMenu")
+	cursorPos              = desktopUser32.NewProc("GetCursorPos")
+	trackMenu              = desktopUser32.NewProc("TrackPopupMenu")
+	notifyIcon             = desktopShell.NewProc("Shell_NotifyIconW")
+	getClientRect          = desktopUser32.NewProc("GetClientRect")
+	moveWindow             = desktopUser32.NewProc("MoveWindow")
+	sendMessage            = desktopUser32.NewProc("SendMessageW")
+	setWindowText          = desktopUser32.NewProc("SetWindowTextW")
+	setTimer               = desktopUser32.NewProc("SetTimer")
+	killTimer              = desktopUser32.NewProc("KillTimer")
+	removeProperty         = desktopUser32.NewProc("RemovePropW")
 )
 
 type desktopWindowClass struct {
@@ -165,6 +172,42 @@ func attachCLIConsole() {
 		handle, err := windows.GetStdHandle(item.id)
 		if err == nil && handle != 0 && handle != windows.InvalidHandle {
 			*item.file = os.NewFile(uintptr(handle), item.name)
+		}
+	}
+}
+
+func claimDesktop(ctx context.Context) (func(), error) {
+	const name = `Local\LocalMCPKit.Workbench`
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		handle, _, err := createDesktopMutex.Call(0, uintptr(unsafe.Pointer(desktopString(name))), 0, windows.SYNCHRONIZE)
+		if handle == 0 {
+			return nil, fmt.Errorf("create desktop instance mutex: %w", err)
+		}
+		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return func() { _ = windows.CloseHandle(windows.Handle(handle)) }, nil
+		}
+		_ = windows.CloseHandle(windows.Handle(handle))
+		window, _, _ := findDesktopWindow.Call(uintptr(unsafe.Pointer(desktopString(desktopClass))), 0)
+		if window != 0 {
+			// A process launched by the shell may have foreground permission.
+			var pid uint32
+			windowProcess.Call(window, uintptr(unsafe.Pointer(&pid)))
+			if pid != 0 {
+				allowDesktopForeground.Call(uintptr(pid))
+			}
+			posted, _, _ := postMessage.Call(window, desktopMessageActivate, 0, 0)
+			if posted != 0 {
+				return nil, nil
+			}
+		}
+		select {
+		case <-wait.Done():
+			return nil, nil
+		case <-ticker.C:
 		}
 	}
 }
@@ -277,6 +320,8 @@ func (d *desktop) create() error {
 		return fmt.Errorf("create desktop window: %w", err)
 	}
 	d.window = window
+	// A later launch may run at a different integrity level.
+	allowDesktopMessage.Call(window, desktopMessageActivate, 1, 0) // MSGFLT_ALLOW
 	if branded {
 		setProperty.Call(window, uintptr(unsafe.Pointer(desktopString("LocalMCPKit.IconLoaded"))), 1)
 	}
@@ -460,6 +505,9 @@ func (d *desktop) handle(window uintptr, message uint32, wparam, lparam uintptr)
 			d.failStartup("内置工作台加载超时。请用浏览器打开。", errors.New("WebView2 startup timed out"))
 			return 0
 		}
+	case desktopMessageActivate:
+		d.open()
+		return 0
 	case desktopMessageWebReady:
 		if !d.failed && d.controller != nil {
 			d.ready = true
