@@ -30,6 +30,7 @@ type Result struct {
 	Skipped         []string `json:"skippedSteps,omitempty"`
 	stdoutTruncated bool
 	stderrTruncated bool
+	mysqlQuery      bool
 }
 
 func failure(err error) Result {

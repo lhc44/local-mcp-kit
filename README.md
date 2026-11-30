@@ -76,9 +76,11 @@ CLI 操作如下。示例用 `$kit` 指代 EXE 路径。
 ## 开发连接与流程判断
 
 1. 在 **开发连接 → MySQL 连接** 填主机、库名和账号，测试后保存。建议使用仅有 SELECT 权限的账号。默认验证服务器证书。可信内网数据库没有启用 TLS 时，可在连接表单的 **TLS 模式** 里选 **关闭 TLS（内网）**，填写内网或回环 IP 后测试并保存。关闭后数据库连接不加密。Windows 可保存当前用户加密的本机密码，也可通过环境变量提供密码。密码不写入导出的配置。
-2. 点 **写查询**，例如 `SELECT total_cents FROM orders WHERE id = ?`。添加整数入参 `order_id`，SQL 参数顺序填 `order_id`。查询在只读事务里执行，返回 `rows`、`row_count` 和 `first`。
+2. 点 **写查询**，例如 `SELECT total_cents FROM orders WHERE id = ?`。添加整数入参 `order_id`，SQL 参数顺序填 `order_id`。查询在只读事务里执行，工作台试运行返回 `rows`、`row_count` 和 `first`。
 3. 在画布添加查询和「判断 / 断言」。例如，左值选择查询输出的 JSON Pointer `/first/total_cents`，运算符选「大于」，右值填 `1000`。后续工具可选择「判断为真」或「判断为假」时执行，也可以把判断设为断言，结果为假就结束工作流。
 4. 试运行后可以查看完成、跳过和失败的步骤。查询和工作流都能通过 MCP 调用。
+
+MCP 调用成功时，直接执行 MySQL 查询或以单次 MySQL 查询作为最终输出的工作流，在 `content[0].text` 返回一份 JSON，例如 `{"row_count":1,"rows":[{"total_cents":1299}]}`。读取首行时使用 `rows[0]`。工作流内部的 JSON Pointer 可以继续读取 `/first`。每行包含 SQL 选择的列。
 
 省略没有默认值的选填入参时，MySQL 会收到 SQL `NULL`。例如用 `WHERE (? IS NULL OR id = ?)` 实现可选筛选，并在 SQL 参数顺序中填 `order_id, order_id`。
 
