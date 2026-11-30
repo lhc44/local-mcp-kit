@@ -332,9 +332,8 @@ function recordStorageControls(kind, refresh) {
     showError(error);
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error("请选择不超过 2 MiB 的旧记录文件。");
-      const data = await file.text();
-      const body = new Blob(['{"kind":', JSON.stringify(kind), ',"data":', data.replace(/^\uFEFF/, ""), '}']);
-      await api("record-storage/import", "POST", body);
+      const data = (await file.text()).replace(/^\uFEFF/, "");
+      await api("record-storage/import/" + kind, "POST", new Blob([data]));
       await refresh();
       toast("已合并旧记录。");
     } catch (err) {

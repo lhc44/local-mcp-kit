@@ -177,7 +177,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("GET /api/history", d.history)
 	mux.HandleFunc("DELETE /api/history", d.clearHistory)
 	mux.HandleFunc("GET /api/record-storage", d.recordStorage)
-	mux.HandleFunc("POST /api/record-storage/import", d.importRecords)
+	mux.HandleFunc("POST /api/record-storage/import/{kind}", d.importRecords)
 	mux.HandleFunc("GET /api/mcp-log", d.mcpLog)
 	mux.HandleFunc("PUT /api/mcp-log", d.mcpLog)
 	mux.HandleFunc("GET /api/dependencies", d.dependencies)

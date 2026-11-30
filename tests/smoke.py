@@ -557,13 +557,13 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             assert storage["mcpLog"]["bytes"] == Path(storage["mcpLog"]["path"]).stat().st_size > 0
             assert storage["history"]["bytes"] == Path(storage["history"]["path"]).stat().st_size > 0
 
-            old_runs = {"kind": "history", "data": {"runs": dashboard_call("/api/history")}}
+            old_runs = {"runs": dashboard_call("/api/history")}
             dashboard_call("/api/history", "DELETE")
             assert dashboard_call("/api/history") == []
             assert dashboard_call("/api/record-storage")["history"]["bytes"] == 0
             for _ in range(2):
-                assert dashboard_call("/api/record-storage/import", "POST", old_runs) == {"ok": True}
-            assert dashboard_call("/api/history") == old_runs["data"]["runs"]
+                assert dashboard_call("/api/record-storage/import/history", "POST", old_runs) == {"ok": True}
+            assert dashboard_call("/api/history") == old_runs["runs"]
 
             cleared = dashboard_call("/api/mcp-log", "PUT", {"mode": "off", "clear": True})
             assert cleared == {"mode": "off", "entries": []}
@@ -571,9 +571,9 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
                 assert "result" in client.request(8, "ping")
             assert dashboard_call("/api/mcp-log") == cleared
             assert dashboard_call("/api/record-storage")["mcpLog"]["bytes"] == 0
-            old_log = {"kind": "mcpLog", "data": {"entries": entries}}
+            old_log = {"entries": entries}
             for _ in range(2):
-                assert dashboard_call("/api/record-storage/import", "POST", old_log) == {"ok": True}
+                assert dashboard_call("/api/record-storage/import/mcpLog", "POST", old_log) == {"ok": True}
             restored = dashboard_call("/api/mcp-log")
             assert restored["mode"] == "off"
             assert sorted(map(json.dumps, restored["entries"])) == sorted(map(json.dumps, entries))

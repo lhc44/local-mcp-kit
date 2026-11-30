@@ -55,21 +55,13 @@ func (d *dashboard) clearHistory(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (d *dashboard) importRecords(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Kind string          `json:"kind"`
-		Data json.RawMessage `json:"data"`
-	}
-	if err := dashboardDecode(w, r, &input); err != nil {
-		dashboardError(w, http.StatusBadRequest, err)
-		return
-	}
 	var err error
-	switch input.Kind {
+	switch r.PathValue("kind") {
 	case "history":
 		var data struct {
 			Runs []RunRecord `json:"runs"`
 		}
-		if err := json.Unmarshal(input.Data, &data); err != nil || data.Runs == nil {
+		if err := dashboardDecode(w, r, &data); err != nil || data.Runs == nil {
 			dashboardError(w, http.StatusUnprocessableEntity, errors.New("请选择旧工作区的运行记录 JSON 文件。"))
 			return
 		}
@@ -91,7 +83,7 @@ func (d *dashboard) importRecords(w http.ResponseWriter, r *http.Request) {
 		var data struct {
 			Entries []mcpLogEntry `json:"entries"`
 		}
-		if err := json.Unmarshal(input.Data, &data); err != nil || data.Entries == nil {
+		if err := dashboardDecode(w, r, &data); err != nil || data.Entries == nil {
 			dashboardError(w, http.StatusUnprocessableEntity, errors.New("请选择旧工作区的 MCP 日志 JSON 文件。"))
 			return
 		}
