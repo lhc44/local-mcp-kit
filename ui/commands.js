@@ -156,13 +156,71 @@ ${JSON.stringify(agentToolExample, null, 2)}
 - 可选字段 title（可写中文的显示名称）、runtime（Python 或 Java 解释器）、cwd、stdin、timeoutSeconds、encoding、group、tags、localOnly。请保持 localOnly: true，并在 description 说明工具用途。使用可查找的程序名称或我提供的路径。不要填入敏感凭据。
 需求：在这里写我想创建什么工具。`;
 
+function mysqlAgentExample(connection) {
+  return {
+    name: "mysql_echo", title: "MySQL 参数验证", description: "连接数据库并返回传入的文本",
+    kind: "mysql", connection: connection || "", localOnly: true,
+    inputs: { text: { type: "string", description: "要返回的文本" } },
+    sql: "SELECT ? AS sample_text", bind: ["text"], timeoutSeconds: 20,
+  };
+}
+
+function mysqlAgentPrompt(connection) {
+  return `根据我提供的 MySQL 表结构和需求，生成一个 Local MCP Kit 查询工具。只输出单个 JSON 对象。格式示例：
+${pretty(mysqlAgentExample(connection))}
+
+规则：
+- kind 必须为 "mysql"。name 以小写英文字母开头，只含小写字母、数字、下划线或连字符。title 可写中文。
+- 只写一条返回结果的 SELECT 或 WITH ... SELECT，使用我提供的表名和列名。列表查询应限制返回行数。
+- 使用 ? 作为运行时值的占位符。按 SQL 中 ? 的出现顺序列出 bind，重复用到的参数名重复填写。inputs 声明所有参数，类型为 string、integer、number 或 boolean。
+- connection 只填已保存的连接标识，可以留空由我导入时选择。保持 localOnly 为 true。无需主机、账号、密码或其他凭据。
+- 如果缺少关键表结构，列出缺失项，等我补齐后再生成。
+
+表结构：粘贴有关表的建表语句，或表名、列名、类型与关联关系。
+需求：写明要查询的业务数据和返回字段。`;
+}
+
+function parseAgentToolJSON(text) {
+  const parsed = json(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("请导入单个工具 JSON 对象。");
+  return parsed;
+}
+
 function importAgentTool() {
   openDialog("导入工具 JSON", () => {
+    const connections = state.config.mysql || [];
+    const promptKind = select([["command", "本地命令"], ["mysql", "MySQL 查询"]], "command");
+    const connection = select([["", "请选择已保存的连接"],
+      ...connections.map(item => [item.name, item.name + " · " + item.database])], "");
+    const binding = field("绑定 MySQL 连接", connection,
+      connections.length ? "只在本机绑定，使用这条连接已保存的凭据。" : "请先在「开发连接」中保存一条 MySQL 连接。");
     const raw = textarea("", "粘贴 AI 生成的单个工具 JSON", 14, "code");
+    const rawField = field("工具 JSON", raw, "", true);
     const file = input("", "", "file");
     file.accept = ".json,application/json";
     file.hidden = true;
     const error = errorBox();
+    let previousConnection;
+    function refreshBinding() {
+      let source;
+      if (raw.value.trim()) {
+        try { source = parseAgentToolJSON(raw.value); } catch { /* Input may be incomplete. */ }
+      }
+      if (source?.kind === "mysql" && source.connection !== previousConnection) {
+        previousConnection = source.connection;
+        if (connections.some(item => item.name === source.connection)) {
+          connection.value = source.connection;
+          connection.dispatchEvent(new Event("change"));
+        } else if (source.connection) {
+          connection.value = "";
+        }
+      }
+      binding.hidden = promptKind.value !== "mysql" && source?.kind !== "mysql";
+      setFieldRequired(binding, connection, !binding.hidden && connections.length > 0);
+    }
+    promptKind.addEventListener("change", refreshBinding);
+    raw.addEventListener("input", refreshBinding);
+    refreshBinding();
     file.addEventListener("change", async () => {
       const selected = file.files[0];
       if (!selected) return;
@@ -178,15 +236,23 @@ function importAgentTool() {
       }
     });
     const next = button("校验并打开草稿", async () => {
-      if (!checkRequired(dialogContent)) return;
+      if (!checkRequired(rawField)) return;
       next.disabled = true;
       showError(error);
       try {
-        const text = raw.value.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
-        const source = json(text);
+        const source = parseAgentToolJSON(raw.value);
+        if (source.kind === "mysql") {
+          if (!connections.length) throw new Error("请先在「开发连接」中保存一条 MySQL 连接。");
+          if (!connection.value) {
+            reportFieldError(connection, "请选择要查询的 MySQL 连接。");
+            return;
+          }
+          source.connection = connection.value;
+        }
         const tool = await api("validate-tool", "POST", { ...source, localOnly: true });
         if (!raw.isConnected || !dialog.open) return;
-        editTool(null, tool);
+        if (tool.kind === "mysql") editQuery(null, tool.connection, tool);
+        else editTool(null, tool);
       } catch (err) {
         if (raw.isConnected) showError(error, localError(err));
       } finally {
@@ -194,14 +260,16 @@ function importAgentTool() {
       }
     }, "primary");
     return node("div", "form-stack",
-      node("p", "", "复制提示词给 AI，描述你要的工具，再把生成的 JSON 导入草稿。"),
-      node("div", "actions", button("复制 AI 提示词", () => copyCommandText(agentToolPrompt, "AI 提示词"), "small"),
+      node("p", "", "复制提示词给 AI，描述你的需求，再把生成的 JSON 导入草稿。"),
+      node("div", "grid-two", field("AI 提示词类型", promptKind), binding),
+      node("div", "actions", button("复制 AI 提示词", () => copyCommandText(
+        promptKind.value === "mysql" ? mysqlAgentPrompt(connection.value) : agentToolPrompt, "AI 提示词"), "small"),
         button("填入示例", () => {
-          raw.value = pretty(agentToolExample);
+          raw.value = pretty(promptKind.value === "mysql" ? mysqlAgentExample(connection.value) : agentToolExample);
           raw.dispatchEvent(new Event("input", { bubbles: true }));
         }, "small"),
         button("从文件读取", () => file.click(), "small")),
-      field("工具 JSON", raw, "", true), file, error,
+      rawField, file, error,
       node("div", "dialog-footer", button("取消", () => dialog.close()), next));
   });
 }

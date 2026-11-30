@@ -817,7 +817,7 @@ function renderFlows() {
   }
   const flows = state.config.flows;
   const create = () => editFlow(null);
-  const head = heading("可视化编排", "把多个本机工具连成一个可调用的 MCP 工作流。",
+  const head = heading("可视化编排", "把多个步骤编成一个工具。保存后，MCP 客户端可以用工作流标识调用整个流程。",
     button("工作流包", workflowPacks),
     button("管理全部模板与资源", () => openContextCatalog("flows")),
     flows.length ? button("载入示例", loadSample) : null, button("＋ 新建工作流", create, "primary"));
@@ -2032,16 +2032,17 @@ function editQuery(original, connectionName, preset) {
     return;
   }
   openToolEditor(editor => {
-    const name = input(original?.name || preset?.name, "如 query_order");
+    const source = original || preset || {};
+    const name = input(source.name, "如 query_order");
     name.readOnly = Boolean(original);
-    const displayName = input(original?.title || preset?.title, "如 按订单查金额");
-    const description = input(original?.description || preset?.description, "如 按订单号查金额");
-    const connection = select(connections.map(c => [c.name, c.name]), original?.connection || connectionName || connections[0].name);
-    const sql = textarea(original?.sql || preset?.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
+    const displayName = input(source.title, "如 按订单查金额");
+    const description = input(source.description, "如 按订单号查金额");
+    const connection = select(connections.map(c => [c.name, c.name]), source.connection || connectionName || connections[0].name);
+    const sql = textarea(source.sql || "", "SELECT total_cents FROM orders WHERE id = ?", 6, "code");
     sql.spellcheck = false;
-    const order = input((original?.bind || []).join(", "), "如 order_id, status");
-    const parameters = parameterEditor(original?.inputs, { changed: () => { editor.dirty = true; } });
-    const timeout = input(original?.timeoutSeconds || "", "默认 20", "number");
+    const order = input((source.bind || []).join(", "), "如 order_id, status");
+    const parameters = parameterEditor(source.inputs, { changed: () => { editor.dirty = true; } });
+    const timeout = input(source.timeoutSeconds || "", "默认 20", "number");
     const error = errorBox();
     const build = () => {
       const toolName = name.value.trim();
@@ -2049,6 +2050,11 @@ function editQuery(original, connectionName, preset) {
       const query = { name: toolName, title: displayName.value.trim(), kind: "mysql", description: description.value.trim(), connection: connection.value,
         sql: sql.value, inputs: parameters.read(), bind: order.value.split(",").map(v => v.trim()).filter(Boolean) };
       if (timeout.value) query.timeoutSeconds = Number(timeout.value);
+      if (!original && preset) {
+        for (const key of ["localOnly", "group", "tags", "resources"]) {
+          if (preset[key] !== undefined) query[key] = preset[key];
+        }
+      }
       return [query, withEntry("tools", query, original?.name)];
     };
     const trial = button("试运行", () => {
@@ -2082,6 +2088,7 @@ function editQuery(original, connectionName, preset) {
       field("查询 SQL", sql, "使用 SELECT 或 WITH。一个问号对应一个绑定值。", true),
       node("div", "", node("h3", "", "MCP 入参"), parameters.element),
       field("SQL 参数顺序", order, "按问号出现顺序填写参数名，用逗号分隔。没有问号时留空。"),
+      preset?.localOnly && node("p", "caption", "导入的查询默认仅本机使用。试运行确认后，可在「分组与发布」中发布给 MCP。"),
       node("details", "", node("summary", "", "高级选项"), node("div", "form-stack", field("超时秒数", timeout))));
     for (const event of ["input", "change"]) form.addEventListener(event, () => { editor.dirty = true; });
     return toolEditorLayout(original ? "编辑 MySQL 查询" : "添加 MySQL 查询", editor, form, [error, trial, commit]);

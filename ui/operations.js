@@ -66,6 +66,7 @@ function entrySettings(entry, isFlow) {
       field("显示名称", title, "支持中文。调用标识仍为 " + entry.name + "。"),
       node("div", "grid-two", field("分组", group), field("标签", tags)),
       node("label", "actions", local, "仅本机使用，从 MCP 清单与调用入口隐藏"),
+      isFlow && node("p", "caption", "发布后，MCP 客户端用工作流标识调用整个流程。流程内部仍可使用已设为「仅本机」的工具。"),
       node("label", "actions", saveDetails, isFlow ? "保留本工作流的参数、输出和逐步详情" : "保留本工具的运行参数和输出"),
       isFlow && field("试运行示例参数（JSON）", example, "留空则不预填。导出工作流包会携带这里填写的示例。"),
       error, node("div", "dialog-footer", button("取消", () => dialog.close()), commit));

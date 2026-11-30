@@ -5,12 +5,17 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 )
 
 func validateCommandTool(tool Tool) error {
 	if tool.Kind == "mysql" {
 		return errors.New("请在开发连接中编辑 MySQL 查询。")
 	}
+	return validateToolDefinition(tool)
+}
+
+func validateToolDefinition(tool Tool) error {
 	if err := validateEntry(tool.Name, tool.Description, tool.Inputs, map[string]bool{}); err != nil {
 		return err
 	}
@@ -23,9 +28,20 @@ func (d *dashboard) validateTool(w http.ResponseWriter, r *http.Request) {
 		dashboardError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := validateCommandTool(tool); err != nil {
+	if err := validateToolDefinition(tool); err != nil {
 		dashboardError(w, http.StatusUnprocessableEntity, err)
 		return
+	}
+	if tool.Kind == "mysql" {
+		cfg, err := loadConfig(d.path, true)
+		if err != nil {
+			dashboardError(w, http.StatusUnprocessableEntity, err)
+			return
+		}
+		if !slices.ContainsFunc(cfg.MySQL, func(conn MySQLConnection) bool { return conn.Name == tool.Connection }) {
+			dashboardError(w, http.StatusUnprocessableEntity, errors.New("请选择当前工作区中已保存的 MySQL 连接。"))
+			return
+		}
 	}
 	dashboardJSON(w, http.StatusOK, tool)
 }

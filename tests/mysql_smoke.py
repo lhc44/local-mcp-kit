@@ -70,6 +70,37 @@ with tempfile.TemporaryDirectory() as tmp:
     low = run("check_order", 2)
     assert json.loads(high["stdout"]) == {"normalized": "over_threshold"} and high["skippedSteps"] == ["small"], high
     assert json.loads(low["stdout"]) == {"normalized": "within_threshold"} and low["skippedSteps"] == ["large"], low
+    # A published visual workflow is one MCP tool. A local-only query can
+    # still be used as an internal step and stays out of the tool list.
+    config["tools"][0]["localOnly"] = True
+    path.write_text(json.dumps(config), encoding="utf-8")
+    process = subprocess.Popen([exe, "--config", str(path), "serve"], text=True, encoding="utf-8",
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        def mcp(id, method, params):
+            request = {"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+            process.stdin.write(json.dumps(request) + "\n")
+            process.stdin.flush()
+            response = json.loads(process.stdout.readline())
+            assert response["id"] == id and "error" not in response, response
+            return response["result"]
+
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+        definitions = {item["name"]: item for item in mcp(1, "tools/list", {"_meta": meta})["tools"]}
+        assert "read_order" not in definitions and "check_order" in definitions
+        assert definitions["check_order"]["inputSchema"]["required"] == ["order_id"]
+        response = mcp(2, "tools/call", {"_meta": meta, "name": "check_order", "arguments": {"order_id": 1}})
+        assert not response["isError"], response
+        assert json.loads(response["structuredContent"]["stdout"]) == {"normalized": "over_threshold"}, response
+    finally:
+        process.stdin.close()
+        process.wait(timeout=10)
+        result_error = process.stderr.read()
+        process.stdout.close()
+        process.stderr.close()
+        assert process.returncode == 0, result_error
+    config["tools"][0].pop("localOnly")
+    path.write_text(json.dumps(config), encoding="utf-8")
     assert "expected integer" in run("read_order", "abc", success=False)["error"]
     env = dict(os.environ)
     env.pop("MCP_KIT_MYSQL_TEST_PASSWORD", None)

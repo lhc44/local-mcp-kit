@@ -328,6 +328,28 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             choices = {"closeAction": "tray", "defaultMode": "pwsh", "encoding": "gbk"}
             dashboard_call("/api/settings", "PUT", choices)
             assert all(dashboard_call("/api/settings")[key] == value for key, value in choices.items())
+            mysql_tool = {
+                "name": "lookup_order", "title": "查询订单", "description": "Read one existing order",
+                "kind": "mysql", "connection": "test_query_db", "localOnly": True,
+                "inputs": {"order_id": {"type": "integer"}},
+                "sql": "SELECT id FROM orders WHERE id = ? LIMIT 1", "bind": ["order_id"],
+            }
+            # Saving a connection and importing a definition performs no network I/O.
+            with_connection = saved["config"].copy()
+            with_connection["mysql"] = [{"name": "test_query_db", "host": "127.0.0.1",
+                                         "database": "orders", "user": "reader"}]
+            with_db = dashboard_call("/api/catalog", "PUT", {"config": with_connection, "revision": saved["revision"]})
+            for invalid in ({**mysql_tool, "connection": "missing"}, {**mysql_tool, "bind": ["missing"]},
+                            {**mysql_tool, "sql": "DELETE FROM orders"}):
+                try:
+                    dashboard_call("/api/validate-tool", "POST", invalid)
+                except urllib.error.HTTPError as error:
+                    assert error.code == 422, error
+                else:
+                    raise AssertionError("invalid query definition was accepted")
+            assert dashboard_call("/api/validate-tool", "POST", mysql_tool) == mysql_tool
+            assert dashboard_call("/api/catalog")["revision"] == with_db["revision"]
+            saved = dashboard_call("/api/catalog", "PUT", {"config": saved["config"], "revision": with_db["revision"]})
             input_text = "中文路径与参数"
             file_tool = {**preview_tool, "title": "测试中文工具", "args": ["demo", "normalize"],
                          "stdin": "{{input.text}}"}
