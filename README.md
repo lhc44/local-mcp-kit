@@ -2,9 +2,9 @@
 
 把 Windows 上已有的 **命令行程序、PowerShell、Python、可执行 JAR 和 MySQL 查询** 注册成 MCP 工具。可以先在桌面工作台调试，再交给 Codex、CodeBuddy 等支持 stdio 的 MCP 客户端调用。多个步骤也可以发布成一个工具。
 
-[下载 Windows EXE](https://github.com/lhc44/local-mcp-kit/releases/latest) · [完整使用指南](docs/USER_GUIDE.md) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
+[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.9.2) · [完整使用指南](docs/USER_GUIDE.md) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
 
-本文对应 [v1.9.2](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.9.2)。
+本文对应版本 `v1.9.2`。
 
 ## 五分钟跑通一个工具
 
