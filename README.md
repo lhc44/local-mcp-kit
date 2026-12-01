@@ -2,9 +2,9 @@
 
 把 Windows 上已有的 **命令行程序、PowerShell、Python、可执行 JAR 和 MySQL 查询** 注册成 MCP 工具。可以先在桌面工作台调试，再交给 Codex、CodeBuddy 等支持 stdio 的 MCP 客户端调用。多个步骤也可以发布成一个工具。
 
-[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.9.2) · [完整使用指南](docs/USER_GUIDE.md) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
+[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.9.2) · [完整使用指南](docs/USER_GUIDE.md) · [整体架构](#整体架构) · [数据存储](#本地数据怎么存) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
 
-本文对应版本 `v1.9.2`。
+当前文档对应 Local MCP Kit v1.9.2。
 
 ## 五分钟跑通一个工具
 
@@ -87,60 +87,85 @@ MySQL 试运行和工作流内部可以读取 `first`、`rows` 和 `row_count`�
 
 ## 技术栈
 
-| 层 | 实现 | 负责什么 |
+| 部分 | 用到的技术 | 在项目中做什么 |
 | --- | --- | --- |
-| 程序入口与后端 | Go。`go.mod` 声明 1.25，CI 使用 1.27.x | 同一个二进制提供桌面工作台、CLI 和 MCP 服务。使用 `net/http` 提供本机工作台 API |
-| Windows 桌面 | Win32、Microsoft Edge WebView2、`go-webview2`、`golang.org/x/sys/windows` | 原生窗口、托盘、单实例、Windows 程序路径发现，以及本机凭据加密 |
-| 工作台界面 | HTML、CSS、原生 JavaScript，使用 Go `embed` 打包 | 工具编辑、命令预览、试运行、可视化编排、调用统计和日志浏览 |
-| MCP 传输 | Go 实现的 JSON-RPC 2.0，使用 stdin/stdout | 工具、提示模板、资源的发现和调用，工具清单变更通知 |
-| 执行与编排 | Go 的 `os/exec`、`context`，工作流执行器 | 参数校验和映射、子进程启动、超时、逐步运行、判断、循环、变量和 JSON 输出 |
-| 数据库 | `database/sql`、`go-sql-driver/mysql` | 预编译参数绑定、只读事务、查询结果序列化。Windows 密码可用 DPAPI 保存，也可从环境变量读取 |
-| 本地存储 | JSON 文件、文件锁和原子写入 | 保存清单、记录和统计。便携工作区可随 EXE、脚本和 JAR 一起迁移 |
-| 中文输出 | `golang.org/x/text`、Windows 代码页处理 | 自动识别常见输出编码，也可为旧程序手工选择 GBK、GB18030 或 UTF-16 |
-| 测试与发布 | Go 测试、Python 集成测试、GitHub Actions | Windows 与 Linux 验证、MySQL 集成测试以及 x64、ARM64 发布包 |
+| 主程序 | Go、Go Modules | 同一个 EXE 提供桌面工作台、命令行和 MCP 服务三个入口。`go.mod` 声明 Go 1.25，发布流水线使用 Go 1.27.x |
+| Windows 桌面 | Win32、Microsoft Edge WebView2、`go-webview2`、`golang.org/x/sys/windows` | 创建原生窗口和托盘，管理单实例，在窗口内显示工作台 |
+| 工作台前端与 API | HTML、CSS、原生 JavaScript、Go `embed`、`net/http` | 静态文件随 EXE 分发。前端通过本机 HTTP API 加载和保存清单、预览命令、运行工具、查看日志 |
+| MCP 服务 | Go 实现的 JSON-RPC 2.0、stdio | 客户端用 `serve` 启动进程，经标准输入输出发现和调用工具、提示模板及资源 |
+| 命令与工作流 | `os/exec`、`context`、Go 工作流执行器 | 校验入参、启动本机程序、处理超时和取消，按顺序执行步骤并映射 JSON 字段 |
+| 外部数据库 | Go `database/sql`、`go-sql-driver/mysql` | 连接用户配置的 MySQL，执行带参数绑定的只读查询 |
+| 应用数据 | Go `encoding/json`、文件锁、临时文件替换、Windows DPAPI | 将配置和记录写入本机文件。若在 Windows 选择保存 MySQL 密码，由 DPAPI 加密后单独存放 |
+| 文本编码 | `golang.org/x/text`、Windows 代码页处理 | 识别 UTF-8、UTF-16 及本机代码页，也可手动指定 GBK、GB18030 等编码 |
+| 测试与发布 | Go 测试、Python 集成测试、GitHub Actions | 在 Windows 和 Linux 验证程序，测试 MySQL 与工作流，在 Releases 发布 Windows x64 和 ARM64 EXE |
 
-### 一次调用经过哪里
+## 整体架构
 
 ```mermaid
 flowchart TD
-    UI["桌面工作台 / WebView2"] --> API["本机 HTTP API"]
-    CLI["终端命令 run"] --> EXEC["校验参数与执行"]
-    MCP["MCP 客户端"] --> STDIO["stdio JSON-RPC"]
-    API --> EXEC
-    STDIO --> EXEC
-    STORE["工作区 JSON 清单"] --> EXEC
-    EXEC --> PROC["本地程序 / 脚本"]
-    EXEC --> SQL["MySQL 查询"]
+    subgraph Access["三个使用入口"]
+        direction LR
+        UI["桌面工作台 / Win32 + WebView2"] --> API["本机 HTTP API"]
+        CLI["终端 / run、check、catalog"]
+        Client["MCP 客户端 / Codex / CodeBuddy"] <-->|stdio JSON-RPC| MCP["MCP 服务 / serve"]
+    end
+
+    API --> Core["共享逻辑 / 清单校验、参数映射与工作流执行"]
+    CLI --> Core
+    MCP --> Core
+
+    Core <-->|读写配置文件| Catalog["本地 JSON 清单"]
+    Core -->|启动进程| Process["本机 EXE / CMD / PowerShell / Python / JAR"]
+    Core -->|只读查询| MySQL["外部 MySQL"]
+    Core -->|写入| Runs["运行记录与调用统计"]
+    MCP -->|写入| Logs["MCP 协议日志"]
 ```
 
-桌面工作台的 HTTP API 绑定到 `127.0.0.1` 的临时端口，并使用启动时生成的会话密钥。MCP 客户端通过 `serve` 启动独立的 stdio 进程。桌面、终端和 MCP 复用相同的清单及执行逻辑，调用权限继承自各自的启动进程。
-
-兼容旧流程的客户端先发 `initialize`，服务返回协议版本、服务端信息和能力声明。客户端随后请求 `tools/list` 获取工具和参数定义，并以 `tools/call` 执行。代码也实现了 `2026-07-28` 发现流程的 `server/discover`，以及 `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` 的旧版初始化流程。工具是否暴露由清单中的发布设置决定。
+- **打开工作台**时，EXE 启动绑定到 `127.0.0.1` 临时端口的 HTTP 服务。WebView2 加载本机页面，API 请求使用启动时生成的会话密钥。
+- **接入 MCP** 时，客户端另行启动同一个 EXE 的 `serve` 子命令。兼容旧握手的客户端先发送 `initialize`，再用 `tools/list` 获取工具和参数，用 `tools/call` 执行。实现还支持 `2026-07-28` 的 `server/discover`，以及 `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` 的初始化流程。
+- **执行工具**时，三个入口共用同一套 Go 实现。只要指向同一份清单，客户端就能使用工作台里保存并发布的工具。工作流负责把前序步骤的结果传给后续步骤。外部程序继承启动它的进程权限。
 
 | 想看哪部分 | 源码入口 |
 | --- | --- |
-| 命令行入口、清单选择和客户端配置 | [main.go](main.go)、[config.go](config.go) |
-| 窗口、WebView2、托盘 | [desktop_windows.go](desktop_windows.go)、[desktop_webview_windows.go](desktop_webview_windows.go) |
-| 工作台 API、界面和离线手册 | [ui.go](ui.go)、[ui/](ui/) |
-| MCP 请求处理和工具变更订阅 | [mcp.go](mcp.go)、[mcp_tool_changes.go](mcp_tool_changes.go) |
-| 执行命令和编排工作流 | [runner.go](runner.go)、[command_windows.go](command_windows.go)、[loop.go](loop.go) |
-| MySQL 连接与查询、Windows 凭据 | [mysql_source.go](mysql_source.go)、[mysql_secret_windows.go](mysql_secret_windows.go) |
-| 历史、协议日志和便携包 | [history.go](history.go)、[mcp_log.go](mcp_log.go)、[record_storage.go](record_storage.go)、[workspace.go](workspace.go)、[pack.go](pack.go) |
+| CLI 入口、清单位置和参数校验 | [main.go](main.go)、[config.go](config.go) |
+| 窗口、WebView2 和本地 HTTP API | [desktop_windows.go](desktop_windows.go)、[desktop_webview_windows.go](desktop_webview_windows.go)、[ui.go](ui.go) |
+| 编辑器、命令预览和离线手册 | [ui/](ui/) |
+| MCP 请求和工具变更通知 | [mcp.go](mcp.go)、[mcp_tool_changes.go](mcp_tool_changes.go) |
+| 子进程、工作流执行和循环 | [runner.go](runner.go)、[command_windows.go](command_windows.go)、[loop.go](loop.go) |
+| MySQL 连接、结果与 Windows 凭据 | [mysql_source.go](mysql_source.go)、[mysql_secret_windows.go](mysql_secret_windows.go) |
+| 记录管理、调用统计与便携工作区 | [record_storage.go](record_storage.go)、[stats.go](stats.go)、[workspace.go](workspace.go) |
 
-## 工作区、日志与升级
+## 本地数据怎么存
 
-配置文件按以下顺序选择。`--config` → `LOCAL_MCP_KIT_CONFIG` → EXE 同目录的 `local-mcp-workspace.json` → Windows 默认 `%APPDATA%\local-mcp-kit\config.json`。工作台与 MCP 客户端要指向同一份清单才能看到同一套工具。
+**Local MCP Kit 没有使用 SQLite。** 应用自己的配置、运行记录、日志和统计都保存在本机 JSON 文件里。MySQL 是用户配置的外部数据源。查询时才连接，业务数据仍留在 MySQL。开启运行详情或完整协议日志后，查询输出可能随记录保存在本机。
 
-| 数据 | 保存在哪里 | 如何查看 |
+配置文件按以下优先级选择。
+
+1. 命令行参数 `--config` 指定的路径。
+2. 环境变量 `LOCAL_MCP_KIT_CONFIG` 指定的路径。
+3. EXE 所在目录的 `local-mcp-workspace.json`，存在时作为便携工作区。
+4. Windows 默认路径 `%APPDATA%\local-mcp-kit\config.json`。
+
+下表以默认的 `config.json` 为例。换成其他清单时，旁边的记录文件会跟着使用新的完整文件名作为前缀。
+
+| 数据 | Windows 默认文件或目录 | 保存内容 |
 | --- | --- | --- |
-| 工具、工作流、提示模板和资源 | 当前 JSON 清单 | **工具库**、**可视化编排**、**高级模式** |
-| 运行记录 | 清单文件名后加 `.history.json` | **运行记录**。最近 50 条，上限 2 MiB，可选择保留参数和输出 |
-| MCP 协议日志 | 清单文件名后加 `.mcp-log.json` | **MCP 日志**。最近 100 条，上限 2 MiB，默认摘要，可切换为完整 JSON |
-| 调用统计 | 清单文件名后加 `.stats.json` | **调用统计**。记录次数、状态和耗时 |
+| 工作区清单 | `%APPDATA%\local-mcp-kit\config.json` | 工具、工作流、提示模板、资源文本和 MySQL 连接定义 |
+| 运行记录 | `config.json.history.json` | 最近 50 条，最多 2 MiB。默认保存状态和耗时等摘要，可为工具或工作流开启参数与输出留存 |
+| MCP 协议日志 | `config.json.mcp-log.json` | 最近 100 条，最多 2 MiB。默认摘要，可以暂停，也可以留存请求和响应 JSON |
+| MCP 日志设置 | `config.json.mcp-log-settings.json` | 当前日志记录模式及用于区分清理前后报文的版本号 |
+| 调用统计 | `config.json.stats.json` | 累计次数、成功失败、耗时，以及最多 256 个入口的明细 |
+| 桌面偏好 | `%APPDATA%\local-mcp-kit\preferences.json` | 默认运行方式、输出编码和关闭行为。属于当前 Windows 用户 |
+| 工作流包随附文件 | `.mcpkit-packs/`（清单所在目录） | 导入包附带的脚本、JAR 和其他文件。导入时按内容存入子目录 |
+| MySQL 本机密码 | `config.json.mysql\` 内的 `.dat` 文件 | 选择本机保存时用 Windows DPAPI 按当前用户加密。也可以只在清单里填环境变量名，由启动进程提供密码 |
 
-升级时退出旧工作台，用新版 EXE 打开原工作区。运行记录和 MCP 日志可在对应页面看文件路径和占用、清空或导入旧文件。导入会合并去重，并按留存上限保留最近的记录。
+写入时使用独立的 `.lock` 文件给进程间的更新加锁，并先写同目录的临时文件，再替换目标文件。工作台保存清单时还会检查读取时的配置修订号，以免把其他进程刚保存的修改覆盖掉。工作台、终端和 MCP 进程使用同一清单路径时，会共用这些记录文件。
 
-若要把工作区迁到另一台机器，在 **工作区** 创建便携工作区，再复制目录。若只想分享某条流程，可导出 `.mcpkit.json`，在目标机检查外部依赖、选择本机数据库连接，再导入。具体步骤见[迁移和备份](docs/USER_GUIDE.md#迁移和备份)。
+## 升级、备份与迁移
+
+- **升级 EXE**。关闭旧工作台后，让新版继续打开原清单。配置、记录和统计会从原清单及同目录文件继续读取。
+- **备份已有数据**。保留清单及同目录的历史、日志和统计文件。运行记录和 MCP 日志页面可查看实际路径和占用，也可分别清空。换了工作区后可通过 **导入旧记录** 合并旧文件，程序会去重并按现有上限保留最近的记录。
+- **搬到另一台电脑**。用 **工作区** 创建便携工作区，复制 EXE、清单和依赖文件。这个操作会复制配置和随包文件，旧历史和统计可单独备份。迁移后重新设置 MySQL 密码并生成客户端接入配置。分享单条流程时可导出 `.mcpkit.json`。详见[迁移和备份](docs/USER_GUIDE.md#迁移和备份)。
 
 ## 从源码构建
 
