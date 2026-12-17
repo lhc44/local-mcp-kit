@@ -68,10 +68,10 @@ func (spec queryToolSpec) validate(connection MySQLConnection) error {
 	if _, reserved := aiMCPTools[spec.Name]; reserved {
 		return errors.New("该名称已被 AI 查询入口使用")
 	}
-	if err := spec.tool().validateMySQL(); err != nil {
+	if err := spec.tool().validateMySQL(true); err != nil {
 		return err
 	}
-	return validateAIQuery(connection, spec.SQL)
+	return validateAIQuery(connection, spec.SQL, len(spec.Bind))
 }
 
 func (c Catalog) runManagedQuery(ctx context.Context, tool Tool, args map[string]json.RawMessage) Result {
@@ -327,7 +327,7 @@ func rollbackAIQueryTool(path, name, expectedRevision, versionID string) error {
 		if err != nil {
 			return err
 		}
-		if err := validateAIQuery(connection, target.SQL); err != nil {
+		if err := validateAIQuery(connection, target.SQL, len(target.Bind)); err != nil {
 			return fmt.Errorf("历史版本不符合当前授权: %w", err)
 		}
 		if target.AIColumns == nil {

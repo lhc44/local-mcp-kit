@@ -2380,6 +2380,29 @@ function editMySQLConnection(original, afterSave) {
     updateTLSHint();
     const aiReadOnly = input("", "", "checkbox");
     aiReadOnly.checked = Boolean(original?.aiReadOnly);
+    const limits = [
+      ["timeoutSeconds", "查询超时（秒）"],
+      ["maxRows", "最大返回行数"],
+      ["maxResultBytes", "最大结果大小（字节）"],
+      ["maxSQLBytes", "单条 SQL 最大长度（字节）"],
+      ["maxParameters", "最大绑定参数数量"],
+    ].map(([key, label]) => {
+      const control = input(original?.aiQueryLimits?.[key] ?? 0, "0", "number");
+      control.min = "0";
+      control.step = "1";
+      return { key, label, control };
+    });
+    const readLimits = () => {
+      const values = {};
+      for (const { key, label, control } of limits) {
+        const value = Number(control.value);
+        if (!Number.isSafeInteger(value) || value < 0 || control.validity.badInput) {
+          throw new Error(label + "需要填写非负整数。");
+        }
+        if (value !== 0) values[key] = value;
+      }
+      return Object.keys(values).length ? values : undefined;
+    };
     const error = errorBox();
     const connection = () => {
       if (!validName.test(name.value.trim())) throw new Error("连接名称需以小写字母开头。");
@@ -2387,7 +2410,7 @@ function editMySQLConnection(original, afterSave) {
       return { name: name.value.trim(), host: host.value.trim(), port: Number(port.value || 3306),
         database: database.value.trim(), user: user.value.trim(), passwordEnv: passwordEnv.value.trim(),
         tlsMode: tls.value === "verify" ? undefined : tls.value,
-        aiReadOnly: aiReadOnly.checked };
+        aiReadOnly: aiReadOnly.checked, aiQueryLimits: readLimits() };
     };
     const connectionStatus = node("p", "caption", "可以先测试连接，再保存配置。");
     connectionStatus.setAttribute("role", "status");
@@ -2453,7 +2476,10 @@ function editMySQLConnection(original, afterSave) {
       node("details", "", node("summary", "", "高级连接选项"),
         node("div", "form-stack",
           state.windowsCredentials && field("密码环境变量", passwordEnv, "也可由进程环境提供密码。"),
-          forget)),
+          forget,
+          node("h3", "", "AI 查询限制"),
+          node("p", "caption", "适用于临时查询、试跑和已发布的 AI 查询工具。填 0 或留空表示不限。"),
+          node("div", "grid-two", ...limits.map(({ label, control }) => field(label, control))))),
       error, node("div", "dialog-footer", button("取消", () => dialog.close()), ping, commit));
   });
 }

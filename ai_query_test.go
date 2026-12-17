@@ -36,6 +36,50 @@ func TestDatabaseReadOnlyGrants(t *testing.T) {
 	}
 }
 
+func TestAIQueryLimitsDefaultToUnlimited(t *testing.T) {
+	connection := MySQLConnection{Name: "source", Host: "127.0.0.1", Database: "app", AIReadOnly: true}
+	const parameterCount = 129
+	query := "SELECT " + strings.Repeat(" ", 70<<10) + "id FROM orders WHERE id IN (" +
+		strings.Repeat("?,", parameterCount-1) + "?)"
+	spec := queryToolSpec{
+		Name: "find_order", Connection: "source", Description: "Find an order",
+		SQL: query, Inputs: map[string]Parameter{"id": {Type: "integer"}},
+	}
+	for range parameterCount {
+		spec.Bind = append(spec.Bind, "id")
+	}
+	if err := validateAIQuery(connection, query, len(spec.Bind)); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.validate(connection); err != nil {
+		t.Fatalf("default limits rejected an AI draft: %v", err)
+	}
+	published := spec.tool()
+	published.AIColumns = []queryColumn{{Name: "id", Type: "INT"}}
+	if err := published.validate(); err != nil {
+		t.Fatalf("catalog validation rejected an AI tool: %v", err)
+	}
+
+	originalPasswordPath := connection.secretPath("catalog.json")
+	connection.AIQueryLimits = aiQueryLimits{MaxSQLBytes: len(query), MaxParameters: parameterCount}
+	if err := spec.validate(connection); err != nil {
+		t.Fatalf("query exactly at the configured limits was rejected: %v", err)
+	}
+	if path := connection.secretPath("catalog.json"); path != originalPasswordPath {
+		t.Fatal("changing query limits changed the saved MySQL password location")
+	}
+	if err := validateAIQuery(connection, query+" ", parameterCount); err == nil {
+		t.Fatal("query above the configured SQL length was accepted")
+	}
+	if err := validateAIQuery(connection, query, parameterCount+1); err == nil {
+		t.Fatal("query above the configured parameter limit was accepted")
+	}
+	connection.AIQueryLimits.TimeoutSeconds = -1
+	if err := connection.validate(); err == nil {
+		t.Fatal("negative timeout was accepted")
+	}
+}
+
 func TestAIQueryDraftPublicationAndRollback(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "catalog.json")

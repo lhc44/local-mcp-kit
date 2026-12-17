@@ -29,15 +29,16 @@ var variableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
 var readStatement = regexp.MustCompile(`(?i)^(select|with)\b`)
 
 type MySQLConnection struct {
-	Name        string `json:"name"`
-	Host        string `json:"host"`
-	Port        int    `json:"port,omitempty"`
-	Database    string `json:"database"`
-	User        string `json:"user"`
-	PasswordEnv string `json:"passwordEnv,omitempty"`
-	LocalNoTLS  bool   `json:"localNoTls,omitempty"`
-	TLSMode     string `json:"tlsMode,omitempty"`
-	AIReadOnly  bool   `json:"aiReadOnly,omitempty"`
+	Name          string        `json:"name"`
+	Host          string        `json:"host"`
+	Port          int           `json:"port,omitempty"`
+	Database      string        `json:"database"`
+	User          string        `json:"user"`
+	PasswordEnv   string        `json:"passwordEnv,omitempty"`
+	LocalNoTLS    bool          `json:"localNoTls,omitempty"`
+	TLSMode       string        `json:"tlsMode,omitempty"`
+	AIReadOnly    bool          `json:"aiReadOnly,omitempty"`
+	AIQueryLimits aiQueryLimits `json:"aiQueryLimits,omitzero"`
 }
 
 func (c MySQLConnection) validate() error {
@@ -67,6 +68,9 @@ func (c MySQLConnection) validate() error {
 	default:
 		return fmt.Errorf("unknown MySQL TLS mode %q", c.TLSMode)
 	}
+	if err := c.AIQueryLimits.validate(); err != nil {
+		return err
+	}
 	if c.AIReadOnly {
 		return validateAIReadOnlyDatabase(c.Database)
 	}
@@ -91,7 +95,7 @@ func (c MySQLConnection) credentialPath(catalog string, legacyLocal bool) string
 	if c.Port == 0 {
 		c.Port = 3306
 	}
-	c.PasswordEnv, c.AIReadOnly = "", false
+	c.PasswordEnv, c.AIReadOnly, c.AIQueryLimits = "", false, aiQueryLimits{}
 	c.TLSMode, c.LocalNoTLS = "", legacyLocal
 	identity, _ := json.Marshal(c)
 	return filepath.Join(catalog+".mysql", fmt.Sprintf("%x.dat", sha256.Sum256(identity)))
@@ -168,13 +172,16 @@ func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) 
 	return db, nil
 }
 
-func (tool Tool) validateMySQL() error {
+func (tool Tool) validateMySQL(aiManaged bool) error {
 	if tool.Target != "" || tool.Runtime != "" || tool.Stdin != "" || tool.Cwd != "" || tool.Encoding != "" || len(tool.Args) != 0 {
 		return errors.New("MySQL query cannot use command-launch fields")
 	}
-	if !namePattern.MatchString(tool.Connection) || len(tool.SQL) > maxOutput ||
-		!readStatement.MatchString(strings.TrimSpace(tool.SQL)) || strings.ContainsRune(tool.SQL, 0) {
-		return errors.New("MySQL requires a saved connection and a SELECT or WITH query up to 64 KiB")
+	if !namePattern.MatchString(tool.Connection) || !readStatement.MatchString(strings.TrimSpace(tool.SQL)) ||
+		strings.ContainsRune(tool.SQL, 0) {
+		return errors.New("MySQL requires a saved connection and a SELECT or WITH query")
+	}
+	if !aiManaged && len(tool.SQL) > maxOutput {
+		return errors.New("MySQL requires a SELECT or WITH query up to 64 KiB")
 	}
 	used := make(map[string]bool)
 	for _, name := range tool.Bind {
@@ -188,7 +195,7 @@ func (tool Tool) validateMySQL() error {
 			return fmt.Errorf("SQL parameter %q is missing from the binding order", name)
 		}
 	}
-	if len(tool.Bind) > 128 {
+	if !aiManaged && len(tool.Bind) > 128 {
 		return errors.New("MySQL supports at most 128 bound parameters")
 	}
 	if (tool.MaxRows != nil && *tool.MaxRows < 0) || (tool.MaxResultBytes != nil && *tool.MaxResultBytes < 0) {

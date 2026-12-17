@@ -6,14 +6,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
-const maxAISQL = 16 << 10
+type aiQueryLimits struct {
+	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
+	MaxRows        int `json:"maxRows,omitempty"`
+	MaxResultBytes int `json:"maxResultBytes,omitempty"`
+	MaxSQLBytes    int `json:"maxSQLBytes,omitempty"`
+	MaxParameters  int `json:"maxParameters,omitempty"`
+}
+
+func (limits aiQueryLimits) validate() error {
+	if limits.TimeoutSeconds < 0 || limits.MaxRows < 0 || limits.MaxResultBytes < 0 ||
+		limits.MaxSQLBytes < 0 || limits.MaxParameters < 0 {
+		return errors.New("AI 查询限制必须是非负整数，0 表示不限")
+	}
+	if int64(limits.TimeoutSeconds) > math.MaxInt64/int64(time.Second) {
+		return errors.New("AI 查询超时秒数超出可表示范围")
+	}
+	return nil
+}
 
 type queryColumn struct {
 	Name string `json:"name"`
@@ -36,13 +55,19 @@ func validAIIdentifier(name string) bool {
 		!strings.ContainsAny(name, ".\x00\r\n")
 }
 
-func validateAIQuery(connection MySQLConnection, query string) error {
+func validateAIQuery(connection MySQLConnection, query string, parameterCount int) error {
 	if !connection.AIReadOnly {
 		return errors.New("该连接尚未开放 AI 整库只读")
 	}
-	query = strings.TrimSpace(query)
-	if len(query) > maxAISQL || strings.ContainsRune(query, 0) || !readStatement.MatchString(query) {
-		return errors.New("请输入一条 MySQL SELECT 或 WITH 查询，长度最多 16 KiB")
+	if strings.ContainsRune(query, 0) || !readStatement.MatchString(strings.TrimSpace(query)) {
+		return errors.New("请输入一条 MySQL SELECT 或 WITH 查询")
+	}
+	limits := connection.AIQueryLimits
+	if limits.MaxSQLBytes > 0 && len(query) > limits.MaxSQLBytes {
+		return fmt.Errorf("SQL 文本超过此连接设置的 %d 字节上限", limits.MaxSQLBytes)
+	}
+	if limits.MaxParameters > 0 && parameterCount > limits.MaxParameters {
+		return fmt.Errorf("绑定参数超过此连接设置的 %d 个上限", limits.MaxParameters)
 	}
 	return nil
 }
@@ -129,9 +154,6 @@ func (c Catalog) aiQuerySlot(connection string) (*os.File, error) {
 }
 
 func aiQueryArguments(parameters []json.RawMessage) ([]any, error) {
-	if len(parameters) > 128 {
-		return nil, errors.New("查询最多支持 128 个绑定参数")
-	}
 	values := make([]any, len(parameters))
 	for i, raw := range parameters {
 		decoder := json.NewDecoder(strings.NewReader(string(raw)))
@@ -160,7 +182,7 @@ func aiQueryArguments(parameters []json.RawMessage) ([]any, error) {
 }
 
 func (c Catalog) executeAIQuery(ctx context.Context, connection MySQLConnection, query string, args []any) Result {
-	if err := validateAIQuery(connection, query); err != nil {
+	if err := validateAIQuery(connection, query, len(args)); err != nil {
 		return failure(err)
 	}
 	slot, err := c.aiQuerySlot(connection.Name)
@@ -168,8 +190,13 @@ func (c Catalog) executeAIQuery(ctx context.Context, connection MySQLConnection,
 		return failure(err)
 	}
 	defer slot.Close()
-	// AI queries wait until the database replies or the caller cancels.
-	return executeMySQL(ctx, c.path, connection, query, args, 0, 0, true)
+	limits := connection.AIQueryLimits
+	if limits.TimeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(limits.TimeoutSeconds)*time.Second)
+		defer cancel()
+	}
+	return executeMySQL(ctx, c.path, connection, query, args, limits.MaxRows, limits.MaxResultBytes, true)
 }
 
 func (c Catalog) describeAIQuery(ctx context.Context, connection MySQLConnection, table string, offset int) (any, error) {
