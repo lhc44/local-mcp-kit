@@ -4,7 +4,7 @@ const content = document.querySelector("#content");
 const dialog = document.querySelector("#dialog");
 const dialogContent = document.querySelector("#dialog-content");
 const confirmation = document.querySelector("#confirmation");
-const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "模板与资源", stats: "调用统计", history: "运行记录", "mcp-log": "MCP 日志", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
+const titles = { tools: "工具库", connections: "开发连接", flows: "可视化编排", context: "模板与资源", stats: "调用统计", history: "运行记录", "mcp-log": "MCP 日志", "sql-log": "SQL 日志", clients: "客户端接入", workspace: "工作区", advanced: "高级模式" };
 const kindNames = { cli: "命令行", python: "Python", jar: "Java JAR", mysql: "MySQL", flow: "工作流" };
 const valueTypes = { string: "文本", integer: "整数", number: "数字", boolean: "布尔值" };
 const validName = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -278,6 +278,7 @@ function render() {
     case "stats": renderStats(); break;
     case "history": renderHistory(); break;
     case "mcp-log": renderMCPLog(); break;
+    case "sql-log": renderSQLLog(); break;
     case "clients": renderClients(); break;
     case "workspace": renderWorkspace(); break;
     case "advanced": renderAdvanced(); break;
@@ -2339,7 +2340,7 @@ function renderConnections() {
   const items = (state.config.mysql || []).map(connection => node("article", "panel tool-card",
     node("span", "tag mysql", "MySQL"), node("h2", "", connection.name),
     node("p", "", connection.host + ":" + (connection.port || 3306) + " · " + connection.database,
-      connection.aiQuery && node("small", "caption", connection.aiQuery.scope === "database" ? " · AI 整库只读" : " · AI 指定表只读")),
+      connection.aiReadOnly && node("small", "caption", " · AI 整库只读")),
     node("div", "actions",
       button("编辑连接", () => editMySQLConnection(connection), "small"),
       button("写查询", () => editQuery(null, connection.name), "small"),
@@ -2377,23 +2378,8 @@ function editMySQLConnection(original, afterSave) {
     const updateTLSHint = () => { tlsHint.hidden = tls.value !== "disabled"; };
     tls.addEventListener("change", updateTLSHint);
     updateTLSHint();
-    const policy = original?.aiQuery || {};
-    const scope = select([["", "关闭"], ["database", "整个库只读"], ["tables", "指定表或视图"]], policy.scope || "");
-    const tables = textarea((policy.tables || []).join("\n"), "每行一个表或视图名", 3);
-    const publishing = select([["review", "工作台确认后发布"], ["auto", "AI 可自动发布只读查询"]], policy.publishing || "review");
-    const timeout = input(policy.timeoutSeconds || "", "20", "number");
-    const rows = input(policy.maxRows || "", "200", "number");
-    const bytes = input(policy.maxResultBytes || "", "65536", "number");
-    const tableField = field("开放的表或视图", tables, "使用数据库里的原始表名，每行一个。");
-    const policyFields = node("div", "form-stack", tableField, field("AI 工具发布方式", publishing),
-      node("div", "grid-three", field("超时（秒）", timeout), field("最大行数", rows), field("最大结果字节", bytes)),
-      node("p", "notice", "请使用只授予 SELECT 的账号。整库模式涵盖所有字段和以后新增的表。留空使用默认限额。"));
-    const updateScope = () => {
-      policyFields.hidden = !scope.value;
-      tableField.hidden = scope.value !== "tables";
-    };
-    scope.addEventListener("change", updateScope);
-    updateScope();
+    const aiReadOnly = input("", "", "checkbox");
+    aiReadOnly.checked = Boolean(original?.aiReadOnly);
     const error = errorBox();
     const connection = () => {
       if (!validName.test(name.value.trim())) throw new Error("连接名称需以小写字母开头。");
@@ -2401,11 +2387,7 @@ function editMySQLConnection(original, afterSave) {
       return { name: name.value.trim(), host: host.value.trim(), port: Number(port.value || 3306),
         database: database.value.trim(), user: user.value.trim(), passwordEnv: passwordEnv.value.trim(),
         tlsMode: tls.value === "verify" ? undefined : tls.value,
-        aiQuery: scope.value ? {
-          scope: scope.value, tables: scope.value === "tables" ? tables.value.split("\n").map(v => v.trim()).filter(Boolean) : undefined,
-          publishing: publishing.value, timeoutSeconds: Number(timeout.value || 0),
-          maxRows: Number(rows.value || 0), maxResultBytes: Number(bytes.value || 0),
-        } : undefined };
+        aiReadOnly: aiReadOnly.checked };
     };
     const connectionStatus = node("p", "caption", "可以先测试连接，再保存配置。");
     connectionStatus.setAttribute("role", "status");
@@ -2466,7 +2448,8 @@ function editMySQLConnection(original, afterSave) {
       field("TLS 模式", tls), tlsHint,
       state.windowsCredentials ? field("数据库密码", password, "由当前 Windows 用户加密保存。导出的配置不含密码。") :
         field("密码环境变量", passwordEnv, "输入变量名称。启动工作台与 MCP 服务的进程都须能读取此变量。"),
-      field("AI 自主查询", scope), policyFields,
+      node("label", "check-label", aiReadOnly, " 允许 AI 整库只读"),
+      node("p", "caption", "启用时，请使用只授予当前库 SELECT 的账号。"),
       node("details", "", node("summary", "", "高级连接选项"),
         node("div", "form-stack",
           state.windowsCredentials && field("密码环境变量", passwordEnv, "也可由进程环境提供密码。"),

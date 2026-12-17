@@ -41,7 +41,7 @@ var aiMCPTools = map[string]toolDefinition{
 			"revision":  {Type: "string", Description: "当前草稿版本"},
 			"arguments": {Type: "object", Description: "按草稿 inputs 提供试跑参数"},
 		}, "name", "revision"),
-	"publish_query_tool": aiDefinition("publish_query_tool", "尝试发布已成功试跑的草稿。仅连接启用自动发布时可调用。变更已发布工具的参数或返回字段需要工作台确认。",
+	"publish_query_tool": aiDefinition("publish_query_tool", "发布已成功试跑的草稿。改动已发布工具的参数或返回字段需要工作台确认。",
 		map[string]parameterSchema{
 			"name":     {Type: "string", Description: "查询工具调用名"},
 			"revision": {Type: "string", Description: "试跑后返回的新草稿版本"},
@@ -54,7 +54,7 @@ func aiDefinition(name, description string, props map[string]parameterSchema, re
 }
 
 func (cfg Config) aiQueriesEnabled() bool {
-	return slices.ContainsFunc(cfg.MySQL, func(connection MySQLConnection) bool { return connection.AIQuery != nil })
+	return slices.ContainsFunc(cfg.MySQL, func(connection MySQLConnection) bool { return connection.AIReadOnly })
 }
 
 func (c Catalog) callAITool(ctx context.Context, name string, args map[string]json.RawMessage) Result {
@@ -92,20 +92,13 @@ func (c Catalog) dispatchAIQuery(ctx context.Context, name string, args []byte) 
 				return nil, Result{}, errors.New("分页或查看指定表需要连接名称")
 			}
 			type source struct {
-				Name       string   `json:"name"`
-				Database   string   `json:"database"`
-				Scope      string   `json:"scope"`
-				Tables     []string `json:"tables,omitempty"`
-				Publishing string   `json:"publishing"`
+				Name     string `json:"name"`
+				Database string `json:"database"`
 			}
 			connections := make([]source, 0)
 			for _, connection := range c.config.MySQL {
-				if p := connection.AIQuery; p != nil {
-					publishing := "review"
-					if p.Publishing == "auto" {
-						publishing = "auto"
-					}
-					connections = append(connections, source{connection.Name, connection.Database, p.Scope, p.Tables, publishing})
+				if connection.AIReadOnly {
+					connections = append(connections, source{connection.Name, connection.Database})
 				}
 			}
 			return map[string]any{"connections": connections}, Result{}, nil

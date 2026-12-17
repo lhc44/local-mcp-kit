@@ -392,7 +392,8 @@ function openWorkbenchSettings() {
     body.replaceChildren(node("div", "form-stack",
       settings.privilege && node("p", "notice", "当前工作台 · " + settings.privilege),
       settings.native && field("关闭窗口时", close, "托盘菜单中的「退出」会直接关闭程序。"),
-      field("新工具默认启动方式", mode), field("新工具默认输出编码", encoding), error));
+      field("新工具默认启动方式", mode), field("新工具默认输出编码", encoding), error,
+      logManagementSettings()));
     footer.append(saveSettings);
   }).catch(err => {
     if (done.isConnected) body.replaceChildren(node("p", "error", localError(err)));
@@ -400,3 +401,65 @@ function openWorkbenchSettings() {
 }
 
 window.openWorkbenchSettings = openWorkbenchSettings;
+
+
+function logManagementSettings() {
+  const retention = input("", "30", "number");
+  retention.min = "1";
+  retention.max = "36500";
+  const days = input("30", "", "number");
+  days.min = "1";
+  days.max = "36500";
+  const kind = select([["all", "SQL 和 MCP 日志"], ["sql", "SQL 日志"], ["mcp", "MCP 日志"]], "all");
+  const status = node("small", "caption");
+  const error = errorBox();
+  const readDays = control => {
+    const value = Number(control.value);
+    if (!Number.isInteger(value) || value < 1 || value > 36500) throw new Error("请输入有效的日志天数。");
+    return value;
+  };
+  const usage = async () => {
+    const files = await api("record-storage");
+    status.textContent = "当前工作区 · SQL " + files.sqlLog.bytes.toLocaleString() + " 字节 · MCP "
+      + files.mcpLog.bytes.toLocaleString() + " 字节";
+  };
+  const run = async action => {
+    showError(error);
+    save.disabled = old.disabled = clear.disabled = true;
+    try {
+      await action();
+      await usage();
+      if (state.page === "sql-log" || state.page === "mcp-log") render();
+    } catch (err) {
+      showError(error, localError(err));
+    } finally {
+      save.disabled = old.disabled = clear.disabled = false;
+    }
+  };
+  const save = button("保存保留天数", () => run(async () => {
+    await api("log-retention", "PUT", { days: readDays(retention) });
+    toast("已保存日志保留设置。");
+  }), "small");
+  const remove = all => run(async () => {
+    const selected = kind.value;
+    const label = kind.selectedOptions[0].textContent;
+    const age = all ? 0 : readDays(days);
+    const description = all ? "清空当前工作区的" + label + "。" : "删除当前工作区中超过 " + age + " 天的" + label + "。";
+    if (!(await confirmAction("删除日志？", description, "删除"))) return;
+    await api("logs/delete", "POST", { kind: selected, all, days: age });
+    toast("日志已清理。");
+  });
+  const old = button("删除旧日志", () => remove(false), "small");
+  const clear = button("清空所选日志", () => remove(true), "small danger");
+  save.disabled = true;
+  api("log-retention").then(settings => {
+    retention.value = settings.days;
+    save.disabled = false;
+    return usage();
+  }).catch(err => showError(error, localError(err)));
+  return node("section", "panel panel-pad form-stack",
+    node("h3", "", "日志管理"), status,
+    field("自动保留天数", retention, "SQL 和 MCP 日志按天滚动。"), node("div", "actions", save),
+    node("div", "grid-two", field("清理范围", kind), field("删除多少天以前的日志", days)),
+    node("div", "actions", old, clear), error);
+}

@@ -103,6 +103,11 @@ jobs:
           INSERT INTO orders_test.internal_notes VALUES (1, 'fixture note');
           CREATE USER 'fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
           GRANT SELECT ON orders_test.* TO 'fixture_reader'@'%';
+          CREATE DATABASE unrelated;
+          CREATE TABLE unrelated.hidden (id INT);
+          CREATE USER 'ai_fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
+          GRANT SELECT ON `orders\_test`.* TO 'ai_fixture_reader'@'%';
+          GRANT SELECT ON unrelated.* TO 'fixture_reader'@'%';
           SQL
           export MCP_KIT_MYSQL_TEST_PRIVATE_HOST=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' local-mcp-kit-db)
           python tests/mysql_smoke.py dist/local-mcp-kit 33306

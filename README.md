@@ -2,9 +2,9 @@
 
 把 Windows 上已有的 **命令行程序、PowerShell、Python、可执行 JAR 和 MySQL 查询** 注册成 MCP 工具。可以先在桌面工作台调试，再交给 Codex、CodeBuddy 等支持 stdio 的 MCP 客户端调用。多个步骤也可以发布成一个工具。
 
-[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.10.0) · [完整使用指南](docs/USER_GUIDE.md) · [整体架构](#整体架构) · [数据存储](#本地数据怎么存) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
+[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.11.0) · [完整使用指南](docs/USER_GUIDE.md) · [整体架构](#整体架构) · [数据存储](#本地数据怎么存) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
 
-当前文档对应 Local MCP Kit v1.10.0。
+当前文档对应 Local MCP Kit v1.11.0。
 
 ## 五分钟跑通一个工具
 
@@ -87,20 +87,22 @@ MySQL 试运行和工作流内部可以读取 `first`、`rows` 和 `row_count`�
 
 ## AI 自主查库和生成查询工具
 
-在 **开发连接 → 编辑连接 → AI 自主查询** 选择「整个库只读」或「指定表或视图」，使用单独的 MySQL 账号授予相应的 SELECT 权限。AI 可以查看已开放的结构、直接发起只读查询，并把常用查询保存成工具。如果数据源含密码、身份证号等字段，可以向 AI 开放省略这些列的视图。
+在 **开发连接 → 编辑连接** 勾选 **允许 AI 整库只读**。连接使用仅获当前业务库 SELECT 权限的 MySQL 账号，工具在执行前校验账号授权，再把单条参数化查询交给 MySQL 的只读事务。查询等待时间默认为 0，等数据库返回或客户端取消。AI 查询使用 SQL 自己的 LIMIT。
 
-查询工具默认在 **工具库 → AI 查询工具** 审核发布。也可以为指定连接开启自动发布，允许 AI 发布通过试跑的新查询、更新自己的查询逻辑。修改参数或返回字段需要在工作台确认。工作台可查阅版本记录并恢复上一版。[查看完整配置和工具接口](docs/USER_GUIDE.md#ai-自主查库和管理查询工具)
+AI 可以试跑并发布自己创建的只读查询工具，更新后可从 **工具库 → AI 查询工具** 恢复上一版。改动已上线工具的参数或返回结构时，工作台会提供人工确认入口。
+
+**SQL 日志**记录语句、连接、耗时和结果行数。SQL 和 MCP 日志按天滚动，默认保留 30 天，在 **设置 → 日志管理** 可以调整或按天清理。[查看完整配置和工具接口](docs/USER_GUIDE.md#ai-自主查库和管理查询工具)
 
 ## 技术栈
 
 | 部分 | 用到的技术 | 在项目中做什么 |
 | --- | --- | --- |
-| 主程序 | Go、Go Modules | 同一个 EXE 提供桌面工作台、命令行和 MCP 服务三个入口。`go.mod` 声明 Go 1.26.11，发布流水线使用 Go 1.27.x |
+| 主程序 | Go、Go Modules | 同一个 EXE 提供桌面工作台、命令行和 MCP 服务三个入口。`go.mod` 声明 Go 1.25，发布流水线使用 Go 1.27.x |
 | Windows 桌面 | Win32、Microsoft Edge WebView2、`go-webview2`、`golang.org/x/sys/windows` | 创建原生窗口和托盘，管理单实例，在窗口内显示工作台 |
 | 工作台前端与 API | HTML、CSS、原生 JavaScript、Go `embed`、`net/http` | 静态文件随 EXE 分发。前端通过本机 HTTP API 加载和保存清单、预览命令、运行工具、查看日志 |
 | MCP 服务 | Go 实现的 JSON-RPC 2.0、stdio | 客户端用 `serve` 启动进程，经标准输入输出发现和调用工具、提示模板及资源 |
 | 命令与工作流 | `os/exec`、`context`、Go 工作流执行器 | 校验入参、启动本机程序、处理超时和取消，按顺序执行步骤并映射 JSON 字段 |
-| 外部数据库 | Go `database/sql`、`go-sql-driver/mysql`、Vitess SQL 解析器 | 连接用户配置的 MySQL，执行带参数绑定的只读查询。AI 查询先检查语句和表授权 |
+| 外部数据库 | Go `database/sql`、`go-sql-driver/mysql` | 连接用户配置的 MySQL，执行带参数绑定的只读查询。AI 查询使用专用账号的数据库授权 |
 | 应用数据 | Go `encoding/json`、文件锁、临时文件替换、Windows DPAPI | 将配置和记录写入本机文件。若在 Windows 选择保存 MySQL 密码，由 DPAPI 加密后单独存放 |
 | 文本编码 | `golang.org/x/text`、Windows 代码页处理 | 识别 UTF-8、UTF-16 及本机代码页，也可手动指定 GBK、GB18030 等编码 |
 | 测试与发布 | Go 测试、Python 集成测试、GitHub Actions | 在 Windows 和 Linux 验证程序，测试 MySQL 与工作流，在 Releases 发布 Windows x64 和 ARM64 EXE |
@@ -158,7 +160,9 @@ flowchart TD
 | --- | --- | --- |
 | 工作区清单 | `%APPDATA%\local-mcp-kit\config.json` | 工具、工作流、提示模板、资源文本、MySQL 连接定义、AI 草稿和查询版本记录 |
 | 运行记录 | `config.json.history.json` | 最近 50 条，最多 2 MiB。默认保存状态和耗时等摘要，可为工具或工作流开启参数与输出留存 |
-| MCP 协议日志 | `config.json.mcp-log.json` | 最近 100 条，最多 2 MiB。默认摘要，可以暂停，也可以留存请求和响应 JSON |
+| MCP 协议日志 | `config.json.logs/mcp/` | 默认摘要，可暂停或留存 JSON。按天滚动 |
+| SQL 调用日志 | `config.json.logs/sql/` | SQL、连接、耗时、返回行数和错误。按天滚动 |
+| 日志保留设置 | `config.json.logs/retention.json` | SQL 和 MCP 日志共用保留天数，默认 30 天 |
 | MCP 日志设置 | `config.json.mcp-log-settings.json` | 当前日志记录模式及用于区分清理前后报文的版本号 |
 | 调用统计 | `config.json.stats.json` | 累计次数、成功失败、耗时，以及最多 256 个入口的明细 |
 | 桌面偏好 | `%APPDATA%\local-mcp-kit\preferences.json` | 默认运行方式、输出编码和关闭行为。属于当前 Windows 用户 |
@@ -170,7 +174,7 @@ flowchart TD
 ## 升级、备份与迁移
 
 - **升级 EXE**。关闭旧工作台后，让新版继续打开原清单。配置、记录和统计会从原清单及同目录文件继续读取。
-- **备份已有数据**。保留清单及同目录的历史、日志和统计文件。运行记录和 MCP 日志页面可查看实际路径和占用，也可分别清空。换了工作区后可通过 **导入旧记录** 合并旧文件，程序会去重并按现有上限保留最近的记录。
+- **备份已有数据**。保留清单及同目录的历史、日志和统计文件。运行记录和 MCP 日志页面可查看实际路径和占用，也可分别清空。换了工作区后可通过 **导入旧记录** 合并旧文件，程序会去重。滚动日志可以随工作区复制对应的日志目录。
 - **搬到另一台电脑**。用 **工作区** 创建便携工作区，复制 EXE、清单和依赖文件。这个操作会复制配置和随包文件，旧历史和统计可单独备份。迁移后重新设置 MySQL 密码并生成客户端接入配置。分享单条流程时可导出 `.mcpkit.json`。详见[迁移和备份](docs/USER_GUIDE.md#迁移和备份)。
 
 ## 从源码构建

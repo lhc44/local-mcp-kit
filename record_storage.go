@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"time"
 )
 
 type recordFileInfo struct {
@@ -27,14 +28,27 @@ func recordFile(path string) (recordFileInfo, error) {
 }
 
 func (d *dashboard) recordStorage(w http.ResponseWriter, _ *http.Request) {
-	files := make(map[string]recordFileInfo, 2)
-	for kind, path := range map[string]string{"history": d.path + ".history.json", "mcpLog": mcpLogPath(d.path)} {
-		file, err := recordFile(path)
-		if err != nil {
-			dashboardError(w, http.StatusInternalServerError, err)
-			return
+	history, err := recordFile(d.path + ".history.json")
+	if err != nil {
+		dashboardError(w, http.StatusInternalServerError, err)
+		return
+	}
+	files := map[string]recordFileInfo{"history": history}
+	if err := withConfigLock(logRoot(d.path), func() error {
+		if _, err := checkLogRetention(d.path, time.Now()); err != nil {
+			return err
 		}
-		files[kind] = file
+		for kind, key := range map[string]string{"mcp": "mcpLog", "sql": "sqlLog"} {
+			file, err := dailyLogStorage(d.path, kind)
+			if err != nil {
+				return err
+			}
+			files[key] = file
+		}
+		return nil
+	}); err != nil {
+		dashboardError(w, http.StatusInternalServerError, err)
+		return
 	}
 	dashboardJSON(w, http.StatusOK, files)
 }
@@ -93,7 +107,7 @@ func (d *dashboard) importRecords(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		err = withConfigLock(mcpLogPath(d.path), func() error {
+		err = withConfigLock(logRoot(d.path), func() error {
 			entries, err := loadMCPLog(d.path)
 			if err != nil {
 				return err

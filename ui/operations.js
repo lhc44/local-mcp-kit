@@ -473,6 +473,8 @@ function renderMCPLog() {
   let entries = [];
   let savedMode;
   let pending = false;
+  let offset = 0;
+  let more = false;
 
   const updateActions = () => {
     apply.disabled = pending || !savedMode || mode.value === savedMode;
@@ -480,6 +482,8 @@ function renderMCPLog() {
     reload.disabled = pending;
     storage.restore.disabled = pending;
     mode.disabled = pending;
+    previous.disabled = pending || offset === 0;
+    next.disabled = pending || !more;
     note.hidden = mode.value !== "payloads";
   };
   const draw = () => {
@@ -510,14 +514,16 @@ function renderMCPLog() {
       entries.length ? "可调整搜索和原语筛选。" : "请让客户端连接同一个配置的 MCP 服务，再刷新。")]));
   };
 
-  async function refresh(update) {
+  async function refresh(update, nextOffset = 0) {
     if (pending) return;
     pending = true;
     updateActions();
     showError(failure);
     try {
-      const data = update ? await api("mcp-log", "PUT", update) : await api("mcp-log");
+      const data = update ? await api("mcp-log", "PUT", update) : await api("mcp-log?offset=" + nextOffset);
       entries = data.entries;
+      offset = nextOffset;
+      more = Boolean(data.more);
       savedMode = mode.value = data.mode;
       draw();
     } catch (err) {
@@ -537,13 +543,15 @@ function renderMCPLog() {
     }
   }, "small danger");
   const reload = button("刷新", () => refresh(), "small");
+  const previous = button("上一页", () => refresh(undefined, Math.max(0, offset - 100)), "small");
+  const next = button("下一页", () => refresh(undefined, offset + entries.length), "small");
   mode.addEventListener("change", updateActions);
   search.addEventListener("input", draw);
   type.addEventListener("change", draw);
   content.replaceChildren(heading("MCP 日志", "查看同一工作区中客户端发出的 MCP 方法和 JSON-RPC 报文。", storage.restore, reload),
     node("section", "panel panel-pad form-stack",
       node("div", "mcp-log-controls", field("记录模式", mode), apply, clear), storage.note, note, failure),
-    node("div", "toolbar history-filter mcp-log-filters", search, type, count), list);
+    node("div", "toolbar history-filter mcp-log-filters", search, type, count, previous, next), list);
   void refresh();
 }
 
@@ -708,4 +716,55 @@ function reviewAIQueryVersions(data, tool) {
     return node("div", "form-stack", error, ...controls,
       node("div", "dialog-footer", button("返回", openAIQueryTools)));
   }, true);
+}
+
+
+function renderSQLLog() {
+  const search = input("", "搜索本页 SQL、连接或错误", "search");
+  search.setAttribute("aria-label", "搜索 SQL 日志");
+  const size = node("small", "caption");
+  const list = node("div", "form-stack");
+  const error = errorBox();
+  let entries = [];
+  let offset = 0;
+  let pending = false;
+  let more = false;
+  const draw = () => {
+    const query = search.value.trim().toLowerCase();
+    const shown = entries.filter(item => [item.sql, item.connection, item.error].join(" ").toLowerCase().includes(query));
+    list.replaceChildren(...(shown.length ? shown.map(item => node("details", "panel panel-pad",
+      node("summary", "", [new Date(item.at).toLocaleString(), item.connection, item.elapsedMs + " ms",
+        item.error ? "失败" : item.rowCount + " 行"].join(" · ")),
+      item.error && node("p", "error", item.error),
+      node("pre", "", item.sql),
+      node("div", "actions", button("复制 SQL", () => copyCommandText(item.sql, "SQL"), "small"))))
+      : [node("p", "caption", entries.length ? "本页没有匹配记录。" : "暂无 SQL 调用记录。")]));
+  };
+  const load = async (page = 0) => {
+    if (pending) return;
+    pending = true;
+    previous.disabled = next.disabled = reload.disabled = true;
+    showError(error);
+    try {
+      const [data, storage] = await Promise.all([api("sql-log?offset=" + page), api("record-storage")]);
+      entries = data.entries;
+      offset = page;
+      more = Boolean(data.more);
+      size.textContent = storage.sqlLog.bytes.toLocaleString() + " 字节 · " + storage.sqlLog.path;
+      draw();
+    } catch (err) {
+      showError(error, localError(err));
+    } finally {
+      pending = reload.disabled = false;
+      previous.disabled = offset === 0;
+      next.disabled = !more;
+    }
+  };
+  const reload = button("刷新", () => load(), "small");
+  const previous = button("上一页", () => load(Math.max(0, offset - 100)), "small");
+  const next = button("下一页", () => load(offset + entries.length), "small");
+  search.addEventListener("input", draw);
+  content.replaceChildren(heading("SQL 日志", "", reload),
+    node("div", "toolbar history-filter", search, previous, next), size, error, list);
+  void load();
 }

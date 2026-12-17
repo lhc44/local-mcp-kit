@@ -114,7 +114,7 @@ func (s *mcpSession) finishTrace(trace *mcpTrace, status string, code *int, resp
 	if !trace.summaryOnly && trace.settings.Mode == "payloads" && len(response) > 0 {
 		trace.entry.Response = mcpLogPayload(response)
 	}
-	err := withConfigLock(mcpLogPath(s.catalogPath), func() error {
+	err := withConfigLock(logRoot(s.catalogPath), func() error {
 		settings, err := readMCPLogSettings(s.catalogPath)
 		if err != nil {
 			return err
@@ -123,12 +123,7 @@ func (s *mcpSession) finishTrace(trace *mcpTrace, status string, code *int, resp
 		if settings != trace.settings {
 			return nil
 		}
-		entries, err := loadMCPLog(s.catalogPath)
-		if err != nil {
-			return err
-		}
-		entries = append([]mcpLogEntry{trace.entry}, entries...)
-		return saveMCPLog(s.catalogPath, entries[:min(len(entries), mcpLogLimit)])
+		return appendDailyLog(s.catalogPath, "mcp", trace.entry.At, trace.entry)
 	})
 	if err != nil {
 		s.reportLogError(err)
@@ -209,7 +204,20 @@ func maskMCPLogFields(value any) {
 	}
 }
 
+func writeMCPLogSettings(catalog string, settings mcpLogSettings) error {
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(catalog+".mcp-log-settings.json", append(data, '\n'))
+}
+
 func (d *dashboard) mcpLog(w http.ResponseWriter, r *http.Request) {
+	offset, err := logOffset(r)
+	if err != nil {
+		dashboardError(w, http.StatusBadRequest, err)
+		return
+	}
 	var update struct {
 		Mode  string `json:"mode"`
 		Clear bool   `json:"clear,omitempty"`
@@ -224,47 +232,44 @@ func (d *dashboard) mcpLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	read := func() (mcpLogSettings, []mcpLogEntry, error) {
-		settings, err := readMCPLogSettings(d.path)
+	var settings mcpLogSettings
+	var entries []mcpLogEntry
+	var more bool
+	err = withConfigLock(logRoot(d.path), func() error {
+		var err error
+		settings, err = readMCPLogSettings(d.path)
 		if err != nil {
-			return settings, nil, err
+			return err
 		}
 		if r.Method == http.MethodPut && (settings.Mode != update.Mode || update.Clear) {
 			settings.Mode = update.Mode
 			settings.Generation++
-			data, err := json.Marshal(settings)
-			if err != nil {
-				return settings, nil, err
-			}
-			if err := atomicWrite(d.path+".mcp-log-settings.json", append(data, '\n')); err != nil {
-				return settings, nil, err
+			if err := writeMCPLogSettings(d.path, settings); err != nil {
+				return err
 			}
 			if update.Clear {
-				err := os.Remove(mcpLogPath(d.path))
-				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					return settings, nil, err
+				if err := deleteDailyLogs(d.path, "mcp", time.Time{}); err != nil {
+					return err
 				}
 			}
 		}
-		entries, err := loadMCPLog(d.path)
-		return settings, entries, err
-	}
-	var settings mcpLogSettings
-	var entries []mcpLogEntry
-	operation := func() error {
-		var err error
-		settings, entries, err = read()
+		if _, err := checkLogRetention(d.path, time.Now()); err != nil {
+			return err
+		}
+		legacy, err := loadMCPLog(d.path)
+		if err != nil {
+			return err
+		}
+		entries, more, err = readDailyLogPage(d.path, "mcp", offset, legacy)
 		return err
-	}
-	var err error
-	if r.Method == http.MethodPut {
-		err = withConfigLock(mcpLogPath(d.path), operation)
-	} else {
-		err = operation()
-	}
+	})
 	if err != nil {
 		dashboardError(w, http.StatusInternalServerError, err)
 		return
 	}
-	dashboardJSON(w, http.StatusOK, map[string]any{"mode": settings.Mode, "entries": entries})
+	dashboardJSON(w, http.StatusOK, struct {
+		Mode    string        `json:"mode"`
+		Entries []mcpLogEntry `json:"entries"`
+		More    bool          `json:"more,omitempty"`
+	}{settings.Mode, entries, more})
 }

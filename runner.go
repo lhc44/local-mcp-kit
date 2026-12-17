@@ -543,7 +543,7 @@ func (c Catalog) runTool(ctx context.Context, tool Tool, args map[string]json.Ra
 
 func (c Catalog) published(name string) bool {
 	if tool, ok := c.tools[name]; ok {
-		return !tool.LocalOnly && (tool.AIColumns == nil || c.mysql[tool.Connection].AIQuery != nil)
+		return !tool.LocalOnly && (tool.AIColumns == nil || c.mysql[tool.Connection].AIReadOnly)
 	}
 	if flow, ok := c.flows[name]; ok {
 		return !flow.LocalOnly

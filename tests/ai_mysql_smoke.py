@@ -16,9 +16,9 @@ config = {
     "version": 1,
     "mysql": [{
         "name": "orders", "host": "127.0.0.1", "port": port, "tlsMode": "disabled",
-        "database": "orders_test", "user": "fixture_reader",
+        "database": "orders_test", "user": "ai_fixture_reader",
         "passwordEnv": "MCP_KIT_MYSQL_TEST_PASSWORD",
-        "aiQuery": {"scope": "tables", "tables": ["orders"], "publishing": "review"},
+        "aiReadOnly": True,
     }],
     "tools": [],
     "flows": [],
@@ -68,16 +68,35 @@ with tempfile.TemporaryDirectory() as tmp:
 
         api("mcp-log", {"mode": "payloads"}, "PUT")
         assert "query_readonly" in names()
-        assert call("describe_database")["connections"][0]["tables"] == ["orders"]
+        assert call("describe_database")["connections"] == [{"name": "orders", "database": "orders_test"}]
         structure = call("describe_database", connection="orders")
-        assert {col["table"] for col in structure["columns"]} == {"orders"}, structure
+        assert {col["table"] for col in structure["columns"]} == {"orders", "internal_notes"}, structure
         assert {"id", "total_cents"} <= {col["name"] for col in structure["columns"]}, structure
         assert call("query_readonly", connection="orders", sql="SELECT id FROM orders WHERE id = ?", parameters=[2]) == {
             "rows": [{"id": 2}], "row_count": 1,
         }
-        assert "未向 AI 开放" in call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM internal_notes")["error"]
-        call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders WHERE id IN (SELECT id FROM internal_notes)")
+        assert call("query_readonly", connection="orders", sql="SELECT id FROM internal_notes")["rows"] == [{"id": 1}]
+        call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM unrelated.hidden")
+        call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders WHERE id IN (SELECT id FROM unrelated.hidden)")
         call("query_readonly", fail=True, connection="orders", sql="UPDATE orders SET total_cents = 0")
+        call("query_readonly", fail=True, connection="orders",
+             sql="WITH ids AS (SELECT 1 AS id) UPDATE orders SET total_cents = 0 WHERE id IN (SELECT id FROM ids)")
+        call("query_readonly", fail=True, connection="orders", sql="SELECT 1; SELECT 2")
+        assert call("query_readonly", connection="orders", sql="SELECT @@SESSION.max_execution_time AS deadline")["rows"] == [{"deadline": 0}]
+        result = call("query_readonly", connection="orders",
+                      sql="WITH RECURSIVE n AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM n WHERE id < 201) "
+                          "SELECT id, REPEAT('x', 400) AS payload FROM n")
+        assert result["row_count"] == 201
+        assert len(json.dumps(result).encode()) > 65536
+        bad = api("catalog")
+        bad["config"]["mysql"][0]["user"] = "fixture_reader"
+        api("catalog", {"config": bad["config"], "revision": bad["revision"]}, "PUT")
+        denied = call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders")
+        assert "专用 MySQL 账号" in denied["error"], denied
+        fixed = api("catalog")
+        fixed["config"]["mysql"][0]["user"] = "ai_fixture_reader"
+        api("catalog", {"config": fixed["config"], "revision": fixed["revision"]}, "PUT")
+
 
         tool = {"name": "find_order", "connection": "orders", "description": "Find orders",
                 "sql": "SELECT total_cents FROM orders WHERE id = ?",
@@ -88,16 +107,9 @@ with tempfile.TemporaryDirectory() as tmp:
         tested = call("test_query_tool", name=tool["name"], revision=draft["revision"], arguments={"id": 1})
         assert tested["result"]["rows"] == [{"total_cents": 1299}], tested
         assert tested["columns"][0]["name"] == "total_cents"
-        call("publish_query_tool", fail=True, name=tool["name"], revision=tested["revision"])
-        before = api("ai-query-drafts/publish", {"name": tool["name"], "revision": tested["revision"]})
+        before = call("publish_query_tool", name=tool["name"], revision=tested["revision"])
         assert tool["name"] in names()
         assert call(tool["name"], id=2)["rows"] == [{"total_cents": 999}]
-
-        snapshot = api("catalog")
-        snapshot["config"]["mysql"][0]["aiQuery"] = {"scope": "database", "publishing": "auto"}
-        api("catalog", {"config": snapshot["config"], "revision": snapshot["revision"]}, "PUT")
-        assert call("query_readonly", connection="orders", sql="SELECT id FROM internal_notes")["rows"] == [{"id": 1}]
-        call("query_readonly", fail=True, connection="orders", sql="SELECT User FROM mysql.user")
         call("save_query_tool", fail=True, tool=tool, tool_revision="obsolete")
         tool["sql"] = "SELECT total_cents FROM orders WHERE id <= ? ORDER BY id"
         draft = call("save_query_tool", tool=tool, tool_revision=before["revision"])
@@ -120,9 +132,21 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any(entry.get("rowCount") == 2 for entry in api("mcp-log")["entries"])
 
         snapshot = api("catalog")
-        del snapshot["config"]["mysql"][0]["aiQuery"]
+        del snapshot["config"]["mysql"][0]["aiReadOnly"]
         api("catalog", {"config": snapshot["config"], "revision": snapshot["revision"]}, "PUT")
         assert not {"query_readonly", tool["name"]} & names()
+        sql_logs = api("sql-log")["entries"]
+        assert any(item["rowCount"] == 201 for item in sql_logs if "rowCount" in item), sql_logs
+        assert any("WHERE id = ?" in item["sql"] and item["connection"] == "orders" for item in sql_logs)
+        assert any(item.get("error") for item in sql_logs)
+        assert api("log-retention") == {"days": 30}
+        assert api("log-retention", {"days": 7}, "PUT") == {"days": 7}
+        assert api("logs/delete", {"kind": "sql", "days": 1}) == {"ok": True}
+        assert api("sql-log")["entries"]
+        assert api("logs/delete", {"kind": "all", "all": True}) == {"ok": True}
+        assert api("sql-log")["entries"] == []
+        assert api("mcp-log")["entries"] == []
+
     finally:
         process.stdin.close()
         process.wait(timeout=10)
@@ -130,4 +154,4 @@ with tempfile.TemporaryDirectory() as tmp:
         ui.terminate()
         ui.wait(timeout=10)
 
-print("AI MySQL discovery, scoped queries, draft review, automatic publication, rollback and safe audit passed.")
+print("Lean AI MySQL discovery, database grants, unlimited results, automatic publication, rollback and rotating logs passed.")
