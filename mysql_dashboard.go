@@ -40,12 +40,12 @@ func (d *dashboard) pingMySQL(w http.ResponseWriter, r *http.Request) {
 	db, err := input.Connection.open(d.path, input.Password)
 	if err == nil {
 		defer db.Close()
-		if input.Connection.AIReadOnly {
+		if input.Connection.AIReadOnly && !input.Connection.AICrossDatabase {
 			conn, connErr := db.Conn(ctx)
 			err = connErr
 			if connErr == nil {
 				defer conn.Close()
-				err = checkReadOnlyGrants(ctx, conn, input.Connection)
+				err = checkDatabaseReadOnlyGrants(ctx, conn, input.Connection.Database)
 			}
 		} else {
 			err = db.PingContext(ctx)

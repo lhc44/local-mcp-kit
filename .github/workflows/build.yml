@@ -113,7 +113,9 @@ jobs:
           CREATE USER 'global_fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
           GRANT SELECT ON *.* TO 'global_fixture_reader'@'%';
           CREATE USER 'fixture_writer'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
-          GRANT SELECT, INSERT ON `orders\_test`.* TO 'fixture_writer'@'%';
+          GRANT SELECT, INSERT, UPDATE ON `orders\_test`.* TO 'fixture_writer'@'%' WITH GRANT OPTION;
+          GRANT SELECT ON unrelated.* TO 'fixture_writer'@'%' WITH GRANT OPTION;
+          GRANT FILE ON *.* TO 'fixture_writer'@'%';
           CREATE ROLE 'fixture_read_role', 'fixture_columns_role', 'fixture_write_role';
           GRANT SELECT (id) ON unrelated.hidden TO 'fixture_columns_role';
           GRANT SELECT, SHOW VIEW ON `orders\_test`.* TO 'fixture_read_role';

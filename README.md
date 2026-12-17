@@ -2,9 +2,9 @@
 
 把 Windows 上已有的 **命令行程序、PowerShell、Python、可执行 JAR 和 MySQL 查询** 注册成 MCP 工具。可以先在桌面工作台调试，再交给 Codex、CodeBuddy 等支持 stdio 的 MCP 客户端调用。多个步骤也可以发布成一个工具。
 
-[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.12.1) · [完整使用指南](docs/USER_GUIDE.md) · [整体架构](#整体架构) · [数据存储](#本地数据怎么存) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
+[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.12.2) · [完整使用指南](docs/USER_GUIDE.md) · [整体架构](#整体架构) · [数据存储](#本地数据怎么存) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
 
-当前文档对应 Local MCP Kit v1.12.1。
+当前文档对应 Local MCP Kit v1.12.2。
 
 ## 五分钟跑通一个工具
 
@@ -87,7 +87,7 @@ MySQL 试运行和工作流内部可以读取 `first`、`rows` 和 `row_count`�
 
 ## AI 自主查库和生成查询工具
 
-在 **开发连接 → 编辑连接** 勾选 **允许 AI 整库只读**。默认使用仅获当前业务库 SELECT 权限的专用账号。需要查多个库时，可在 **高级连接选项** 启用 **允许 AI 跨库只读**。AI 可以查看可见数据库的结构，并用 `库名.表名` 查询或关联 MySQL 账号有权读取的表。工具在执行前校验账号授权，再把单条参数化查询交给 MySQL 的只读事务。高级连接选项中的 AI 查询限制默认都是 0，表示不限。
+在 **开发连接 → 编辑连接** 勾选 **允许 AI 整库只读**。默认使用仅获当前业务库 SELECT 权限的专用账号。需要查多个库时，可在 **高级连接选项** 启用 **允许 AI 跨库只读**，直接使用现有账号。AI 可以查看可见数据库的结构，并用 `库名.表名` 查询或关联 MySQL 账号有权读取的表。查询在 MySQL 只读事务中执行，跨库查询入口也拦截服务器文件读写。高级连接选项中的 AI 查询限制默认都是 0，表示不限。
 
 AI 可以试跑并发布自己创建的只读查询工具，更新后可从 **工具库 → AI 查询工具** 恢复上一版。改动已上线工具的参数或返回结构时，工作台会提供人工确认入口。
 
@@ -102,7 +102,7 @@ AI 可以试跑并发布自己创建的只读查询工具，更新后可从 **�
 | 工作台前端与 API | HTML、CSS、原生 JavaScript、Go `embed`、`net/http` | 静态文件随 EXE 分发。前端通过本机 HTTP API 加载和保存清单、预览命令、运行工具、查看日志 |
 | MCP 服务 | Go 实现的 JSON-RPC 2.0、stdio | 客户端用 `serve` 启动进程，经标准输入输出发现和调用工具、提示模板及资源 |
 | 命令与工作流 | `os/exec`、`context`、Go 工作流执行器 | 校验入参、启动本机程序、处理超时和取消，按顺序执行步骤并映射 JSON 字段 |
-| 外部数据库 | Go `database/sql`、`go-sql-driver/mysql` | 连接用户配置的 MySQL，执行带参数绑定的只读查询。AI 查询使用专用账号的数据库授权 |
+| 外部数据库 | Go `database/sql`、`go-sql-driver/mysql` | 连接用户配置的 MySQL，按账号的读取权限执行带参数绑定的只读查询 |
 | 应用数据 | Go `encoding/json`、文件锁、临时文件替换、Windows DPAPI | 将配置和记录写入本机文件。若在 Windows 选择保存 MySQL 密码，由 DPAPI 加密后单独存放 |
 | 文本编码 | `golang.org/x/text`、Windows 代码页处理 | 识别 UTF-8、UTF-16 及本机代码页，也可手动指定 GBK、GB18030 等编码 |
 | 测试与发布 | Go 测试、Python 集成测试、GitHub Actions | 在 Windows 和 Linux 验证程序，测试 MySQL 与工作流，在 Releases 发布 Windows x64 和 ARM64 EXE |

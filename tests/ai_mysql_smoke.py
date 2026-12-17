@@ -135,8 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call(cross_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
 
         set_scope("fixture_role_writer", True)
-        denied = call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders")
-        assert "INSERT 权限" in denied["error"], denied
+        assert call(cross_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
 
         set_scope("global_fixture_reader", True)
         assert "mysql" in call("describe_database", connection="orders", list_databases=True)["databases"]
@@ -144,10 +143,26 @@ with tempfile.TemporaryDirectory() as tmp:
                     sql="SELECT User FROM mysql.user WHERE User = ?", parameters=["global_fixture_reader"])["rows"] == [
             {"User": "global_fixture_reader"},
         ]
-        set_scope("fixture_writer", True)
-        assert "专用 MySQL 账号" in call(
-            "query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders",
-        )["error"]
+        broad_connection = set_scope("fixture_writer", True)
+        api("mysql/ping", {"connection": broad_connection}, "POST")
+        visible = call("describe_database", connection="orders", list_databases=True)["databases"]
+        assert {"orders_test", "unrelated"} <= set(visible), visible
+        columns = call("describe_database", connection="orders", database="unrelated", table="hidden")["columns"]
+        assert [col["name"] for col in columns] == ["id"], columns
+        assert call("query_readonly", connection="orders",
+                    sql="SELECT id FROM unrelated.hidden")["rows"] == [{"id": 1}]
+        assert call(cross_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
+        call("query_readonly", fail=True, connection="orders", sql="UPDATE orders SET total_cents = 0")
+        denied_update = call("query_readonly", fail=True, connection="orders",
+                             sql="WITH ids AS (SELECT 1 AS id) UPDATE orders SET total_cents = 0 WHERE id IN (SELECT id FROM ids)")
+        assert "read only" in denied_update["error"].lower(), denied_update
+        denied_export = call("query_readonly", fail=True, connection="orders",
+                             sql="SELECT id FROM orders INTO OUTFILE '/var/lib/mysql-files/local-mcp-fixture.txt'")
+        assert "SELECT INTO" in denied_export["error"], denied_export
+        denied_file = call("query_readonly", fail=True, connection="orders",
+                           sql="SELECT LOAD_FILE('/var/lib/mysql-files/local-mcp-fixture.txt')")
+        assert "LOAD_FILE" in denied_file["error"], denied_file
+        assert call(cross_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
         set_scope("ai_fixture_reader", False)
         call(cross_tool["name"], fail=True, id=1)
 

@@ -2478,7 +2478,7 @@ function editMySQLConnection(original, afterSave) {
       state.windowsCredentials ? field("数据库密码", password, "由当前 Windows 用户加密保存。导出的配置不含密码。") :
         field("密码环境变量", passwordEnv, "输入变量名称。启动工作台与 MCP 服务的进程都须能读取此变量。"),
       node("label", "check-label", aiReadOnly, " 允许 AI 整库只读"),
-      node("p", "caption", "请使用专用 SELECT 账号。默认在当前库查询，可在高级连接选项开启跨库查询。"),
+      node("p", "caption", "单库模式使用仅获当前库 SELECT 权限的账号。跨库模式可使用现有账号。"),
       node("details", "", node("summary", "", "高级连接选项"),
         node("div", "form-stack",
           state.windowsCredentials && field("密码环境变量", passwordEnv, "也可由进程环境提供密码。"),

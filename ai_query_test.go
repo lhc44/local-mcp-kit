@@ -36,40 +36,7 @@ func TestDatabaseReadOnlyGrants(t *testing.T) {
 	}
 }
 
-func TestCrossDatabaseReadOnlyGrants(t *testing.T) {
-	usage := "GRANT USAGE ON *.* TO `reader`@`%`"
-	global := "GRANT SELECT ON *.* TO `reader`@`%`"
-	db := "GRANT SELECT ON `orders_test`.* TO `reader`@`%`"
-	tests := []struct {
-		name   string
-		grants []string
-		want   bool
-	}{
-		{"global SELECT", []string{global}, true},
-		{"multiple databases", []string{usage, db, "GRANT SELECT ON `other`.* TO `reader`@`%`"}, true},
-		{"partial revocation", []string{global, "REVOKE SELECT ON `mysql`.* FROM `reader`@`%`"}, true},
-		{"write access", []string{global, "GRANT SELECT, INSERT ON `other`.* TO `reader`@`%`"}, false},
-		{"file access", []string{global, "GRANT FILE ON *.* TO `reader`@`%`"}, false},
-		{"combined metadata grants", []string{"GRANT SELECT, SHOW DATABASES ON *.* TO `reader`@`%`",
-			"GRANT SELECT, SHOW VIEW ON `other`.* TO `reader`@`%`"}, true},
-		{"column SELECT", []string{"GRANT SELECT (`order id`, `amount`) ON `app`.`orders` TO `reader`@`%`"}, true},
-		{"column writes", []string{"GRANT SELECT (`id`), UPDATE (`amount`) ON `app`.`orders` TO `reader`@`%`"}, false},
-		{"quoted column with comma", []string{"GRANT SELECT (`id, UPDATE`) ON `app`.`orders` TO `reader`@`%`"}, true},
-		{"admin option", []string{db, "GRANT `read`@`%` TO `reader`@`%` WITH ADMIN OPTION"}, false},
-		{"option to grant", []string{global + " WITH GRANT OPTION"}, false},
-		{"grant option before account limits", []string{global + " WITH GRANT OPTION MAX_USER_CONNECTIONS 10"}, false},
-		{"metadata without SELECT", []string{"GRANT SHOW DATABASES ON *.* TO `reader`@`%`"}, false},
-		{"no read grant", []string{usage}, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			hasSelect, roles, err := inspectCrossDatabaseGrants(tc.grants)
-			if got := hasSelect && err == nil && len(roles) == 0; got != tc.want {
-				t.Fatalf("read-only SELECT = %v, want %v (err = %v)", got, tc.want, err)
-			}
-		})
-	}
-
+func TestCrossDatabaseSettingKeepsSavedPassword(t *testing.T) {
 	connection := MySQLConnection{Name: "source", Host: "127.0.0.1", Database: "app", User: "reader", AIReadOnly: true}
 	originalPasswordPath := connection.secretPath("catalog.json")
 	connection.AICrossDatabase = true
@@ -78,21 +45,34 @@ func TestCrossDatabaseReadOnlyGrants(t *testing.T) {
 	}
 }
 
-func TestInspectMySQLRoleGrants(t *testing.T) {
-	assigned := "`readonly`@`%`, `analytics``read`@`%`"
-	hasSelect, roles, err := inspectCrossDatabaseGrants([]string{"GRANT " + assigned + " TO `reader`@`%`"})
-	if hasSelect || len(roles) != 1 || roles[0] != assigned || err != nil {
-		t.Fatalf("inspectCrossDatabaseGrants = %v, %v, %v", hasSelect, roles, err)
+func TestMySQLReadEffects(t *testing.T) {
+	tests := []struct {
+		query string
+		mode  string
+		block bool
+	}{
+		{"SELECT 'INTO OUTFILE', `INTO`, `LOAD_FILE` FROM reports.a", "", false},
+		{"SELECT /* INTO OUTFILE */ COUNT(*) FROM reports.a", "", false},
+		{"SELECT 1 -- INTO OUTFILE", "", false},
+		{"SELECT 'it''s INTO OUTFILE' AS label", "NO_BACKSLASH_ESCAPES", false},
+		{"SELECT 'it\\'s INTO OUTFILE' AS label", "", false},
+		{"SELECT 1 INTO OUTFILE 'fixture.txt'", "", true},
+		{"SELECT 1.0INTO OUTFILE 'fixture.txt'", "", true},
+		{"SELECT 0xFINTO OUTFILE 'fixture.txt'", "", true},
+		{"SELECT 1 INTO DUMPFILE 'fixture.txt'", "", true},
+		{"SELECT 'x\\' INTO OUTFILE 'fixture.txt'", "NO_BACKSLASH_ESCAPES", true},
+		{"SELECT \"x\\\" INTO OUTFILE 'fixture.txt'", "ANSI_QUOTES", true},
+		{"SELECT /*! 1 INTO OUTFILE 'fixture.txt' */", "", true},
+		{"SELECT /*M! 1 INTO OUTFILE 'fixture.txt' */", "", true},
+		{"SELECT LOAD_FILE /* comment */ ('fixture.txt')", "", true},
+		{"SELECT `GET_LOCK` ('fixture', 0)", "", true},
 	}
-	for _, grant := range []string{
-		"GRANT `role`@`%` TO `reader`@`%` WITH ADMIN OPTION",
-		"GRANT `role\\`@`%` TO `reader`@`%`",
-		"GRANT `role`@`%` OR `writer`@`%` TO `reader`@`%`",
-		"GRANT PROXY ON ''@'' TO `reader`@`%`",
-	} {
-		if _, _, err := inspectCrossDatabaseGrants([]string{grant}); err == nil {
-			t.Fatalf("unchecked role grant: %q", grant)
-		}
+	for _, tc := range tests {
+		t.Run(tc.query, func(t *testing.T) {
+			if err := validateMySQLReadEffects(tc.query, tc.mode); (err != nil) != tc.block {
+				t.Fatalf("want blocked = %v, got %v", tc.block, err)
+			}
+		})
 	}
 }
 

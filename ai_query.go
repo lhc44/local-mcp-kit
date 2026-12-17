@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -73,17 +72,25 @@ func validateAIQuery(connection MySQLConnection, query string, parameterCount in
 	return nil
 }
 
-// SHOW GRANTS without FOR includes mandatory roles. Inspect privileges on the
-// same physical connection that will execute the query.
-func checkReadOnlyGrants(ctx context.Context, conn *sql.Conn, connection MySQLConnection) error {
-	grants, err := readMySQLGrants(ctx, conn, "SHOW GRANTS")
+// Restrict the account's scope in single-database mode. SHOW GRANTS includes
+// mandatory roles and must run on the same connection as the query.
+func checkDatabaseReadOnlyGrants(ctx context.Context, conn *sql.Conn, database string) error {
+	rows, err := conn.QueryContext(ctx, "SHOW GRANTS")
 	if err != nil {
 		return fmt.Errorf("无法确认 MySQL 账号的只读授权: %w", err)
 	}
-	if connection.AICrossDatabase {
-		return checkCrossDatabaseGrants(ctx, conn, grants)
+	defer rows.Close()
+	var grants []string
+	for rows.Next() {
+		var grant string
+		if err := rows.Scan(&grant); err != nil {
+			return err
+		}
+		grants = append(grants, grant)
 	}
-	database := connection.Database
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	if databaseReadOnlyGrants(database, grants, false) {
 		return nil
 	}
@@ -96,23 +103,6 @@ func checkReadOnlyGrants(ctx context.Context, conn *sql.Conn, connection MySQLCo
 		}
 	}
 	return errors.New("AI 整库只读需要专用 MySQL 账号，只给目标数据库授予 SELECT。请检查是否有其他库的权限、角色、全局权限或未转义的库名通配符")
-}
-
-func readMySQLGrants(ctx context.Context, conn *sql.Conn, statement string) ([]string, error) {
-	rows, err := conn.QueryContext(ctx, statement)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var grants []string
-	for rows.Next() {
-		var grant string
-		if err := rows.Scan(&grant); err != nil {
-			return nil, err
-		}
-		grants = append(grants, grant)
-	}
-	return grants, rows.Err()
 }
 
 func databaseReadOnlyGrants(database string, grants []string, literal bool) bool {
@@ -134,77 +124,6 @@ func databaseReadOnlyGrants(database string, grants []string, literal bool) bool
 		}
 	}
 	return found
-}
-
-const mysqlGrantColumn = "`(?:[^`]|``)+`"
-const mysqlGrantRolePart = "`(?:[^`\\\\\\x00]|``)*`"
-const mysqlGrantRole = mysqlGrantRolePart + "@" + mysqlGrantRolePart
-const mysqlReadPrivilege = "(?:SELECT(?: \\(" + mysqlGrantColumn + "(?:, *" + mysqlGrantColumn + ")*\\))?|SHOW VIEW|SHOW DATABASES)"
-
-var mysqlReadGrant = regexp.MustCompile("^GRANT (" + mysqlReadPrivilege + "(?:, *" + mysqlReadPrivilege + ")*) ON ")
-var mysqlSelectPrivilege = regexp.MustCompile("(?:^|, *)SELECT(?:[ ,]|$)")
-var mysqlRoleGrant = regexp.MustCompile("^GRANT (" + mysqlGrantRole + "(?:, *" + mysqlGrantRole + ")*) TO " + mysqlGrantRole + "$")
-var mysqlPrivilegeName = regexp.MustCompile("^[A-Z][A-Z0-9_ ]*$")
-
-func checkCrossDatabaseGrants(ctx context.Context, conn *sql.Conn, grants []string) error {
-	hasSelect, roles, err := inspectCrossDatabaseGrants(grants)
-	if err != nil {
-		return err
-	}
-	if len(roles) > 0 {
-		// Role tokens are validated MySQL account identifiers emitted by SHOW GRANTS.
-		// USING asks MySQL to expand inherited permissions without activating roles.
-		expanded, err := readMySQLGrants(ctx, conn, "SHOW GRANTS FOR CURRENT_USER USING "+strings.Join(roles, ", "))
-		if err != nil {
-			return errors.New("AI 跨库只读无法展开账号的角色授权，请使用 MySQL 支持的只读角色或直接授予 SELECT")
-		}
-		hasSelect, _, err = inspectCrossDatabaseGrants(expanded)
-		if err != nil {
-			return err
-		}
-	}
-	if !hasSelect {
-		return errors.New("AI 跨库只读未发现 SELECT 授权，请检查当前账号的权限")
-	}
-	return nil
-}
-
-func inspectCrossDatabaseGrants(grants []string) (hasSelect bool, roles []string, err error) {
-	for _, grant := range grants {
-		if strings.Contains(grant, " WITH GRANT OPTION") || strings.Contains(grant, " WITH ADMIN OPTION") {
-			return false, nil, errors.New("AI 跨库只读需要专用 MySQL 账号，当前账号带有转授权权限")
-		}
-		switch {
-		case strings.HasPrefix(grant, "GRANT USAGE ON *.* TO "):
-			continue
-		case strings.HasPrefix(grant, "REVOKE "):
-			// MySQL partial revokes reduce the effective privilege scope.
-			continue
-		}
-		if parts := mysqlReadGrant.FindStringSubmatch(grant); parts != nil {
-			hasSelect = hasSelect || mysqlSelectPrivilege.MatchString(parts[1])
-			continue
-		}
-		if parts := mysqlRoleGrant.FindStringSubmatch(grant); parts != nil {
-			roles = append(roles, parts[1])
-			continue
-		}
-		privileges, _, ok := strings.Cut(strings.TrimPrefix(grant, "GRANT "), " ON ")
-		if ok && len(privileges) <= 150 {
-			for _, item := range strings.Split(privileges, ",") {
-				name := strings.TrimSpace(item)
-				switch name {
-				case "SELECT", "SHOW VIEW", "SHOW DATABASES":
-					continue
-				}
-				if mysqlPrivilegeName.MatchString(name) {
-					return false, nil, fmt.Errorf("AI 跨库只读需要专用 MySQL 账号，当前授权含有 %s 权限", name)
-				}
-			}
-		}
-		return false, nil, errors.New("AI 跨库只读需要专用 MySQL 账号，当前授权格式无法确认为只读")
-	}
-	return hasSelect, roles, nil
 }
 
 func (c Catalog) aiConnection(name string) (MySQLConnection, error) {
@@ -321,8 +240,10 @@ func (c Catalog) describeAIQuery(ctx context.Context, connection MySQLConnection
 		return nil, mysqlConnectionError(err)
 	}
 	defer physical.Close()
-	if err := checkReadOnlyGrants(ctx, physical, connection); err != nil {
-		return nil, err
+	if !connection.AICrossDatabase {
+		if err := checkDatabaseReadOnlyGrants(ctx, physical, connection.Database); err != nil {
+			return nil, err
+		}
 	}
 	tx, err := physical.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

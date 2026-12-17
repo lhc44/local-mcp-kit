@@ -269,7 +269,12 @@ func executeMySQL(ctx context.Context, catalog string, connection MySQLConnectio
 	}
 	defer physical.Close()
 	if aiQuery {
-		if err := checkReadOnlyGrants(ctx, physical, connection); err != nil {
+		if connection.AICrossDatabase {
+			err = checkCrossDatabaseSQL(ctx, physical, query)
+		} else {
+			err = checkDatabaseReadOnlyGrants(ctx, physical, connection.Database)
+		}
+		if err != nil {
 			return failure(err)
 		}
 	}
