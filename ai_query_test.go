@@ -36,6 +36,40 @@ func TestDatabaseReadOnlyGrants(t *testing.T) {
 	}
 }
 
+func TestCrossDatabaseReadOnlyGrants(t *testing.T) {
+	usage := "GRANT USAGE ON *.* TO `reader`@`%`"
+	global := "GRANT SELECT ON *.* TO `reader`@`%`"
+	db := "GRANT SELECT ON `orders_test`.* TO `reader`@`%`"
+	tests := []struct {
+		name   string
+		grants []string
+		want   bool
+	}{
+		{"global SELECT", []string{global}, true},
+		{"multiple databases", []string{usage, db, "GRANT SELECT ON `other`.* TO `reader`@`%`"}, true},
+		{"partial revocation", []string{global, "REVOKE SELECT ON `mysql`.* FROM `reader`@`%`"}, true},
+		{"write access", []string{global, "GRANT SELECT, INSERT ON `other`.* TO `reader`@`%`"}, false},
+		{"file access", []string{global, "GRANT FILE ON *.* TO `reader`@`%`"}, false},
+		{"role grant", []string{db, "GRANT `writer`@`%` TO `reader`@`%`"}, false},
+		{"option to grant", []string{global + " WITH GRANT OPTION"}, false},
+		{"no read grant", []string{usage}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := crossDatabaseReadOnlyGrants(tc.grants); got != tc.want {
+				t.Fatalf("crossDatabaseReadOnlyGrants = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	connection := MySQLConnection{Name: "source", Host: "127.0.0.1", Database: "app", User: "reader", AIReadOnly: true}
+	originalPasswordPath := connection.secretPath("catalog.json")
+	connection.AICrossDatabase = true
+	if connection.secretPath("catalog.json") != originalPasswordPath {
+		t.Fatal("enabling cross-database queries changed the saved MySQL password location")
+	}
+}
+
 func TestAIQueryLimitsDefaultToUnlimited(t *testing.T) {
 	connection := MySQLConnection{Name: "source", Host: "127.0.0.1", Database: "app", AIReadOnly: true}
 	const parameterCount = 129

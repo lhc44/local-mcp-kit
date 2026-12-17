@@ -76,6 +76,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "rows": [{"id": 2}], "row_count": 1,
         }
         assert call("query_readonly", connection="orders", sql="SELECT id FROM internal_notes")["rows"] == [{"id": 1}]
+        call("describe_database", fail=True, connection="orders", list_databases=True)
+        call("describe_database", fail=True, connection="orders", database="unrelated")
         call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM unrelated.hidden")
         call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders WHERE id IN (SELECT id FROM unrelated.hidden)")
         call("query_readonly", fail=True, connection="orders", sql="UPDATE orders SET total_cents = 0")
@@ -93,10 +95,48 @@ with tempfile.TemporaryDirectory() as tmp:
         api("catalog", {"config": bad["config"], "revision": bad["revision"]}, "PUT")
         denied = call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders")
         assert "专用 MySQL 账号" in denied["error"], denied
-        fixed = api("catalog")
-        fixed["config"]["mysql"][0]["user"] = "ai_fixture_reader"
-        api("catalog", {"config": fixed["config"], "revision": fixed["revision"]}, "PUT")
+        def set_scope(user, cross_database):
+            snapshot = api("catalog")
+            connection = snapshot["config"]["mysql"][0]
+            connection.update(user=user, aiCrossDatabase=cross_database)
+            api("catalog", {"config": snapshot["config"], "revision": snapshot["revision"]}, "PUT")
+            return connection
 
+        connection = set_scope("fixture_reader", True)
+        api("mysql/ping", {"connection": connection}, "POST")
+        assert call("describe_database")["connections"] == [
+            {"name": "orders", "database": "orders_test", "cross_database": True},
+        ]
+        databases = call("describe_database", connection="orders", list_databases=True)["databases"]
+        assert {"orders_test", "unrelated"} <= set(databases), databases
+        assert "mysql" not in databases, databases
+        call("describe_database", fail=True, list_databases=True)
+        call("describe_database", fail=True, connection="orders", database="unrelated", list_databases=True)
+        structure = call("describe_database", connection="orders", database="unrelated", table="hidden")
+        assert structure["database"] == "unrelated", structure
+        assert [col["name"] for col in structure["columns"]] == ["id"], structure
+        join = "SELECT o.total_cents FROM orders o JOIN unrelated.hidden h ON h.id = o.id WHERE o.id = ?"
+        assert call("query_readonly", connection="orders", sql=join, parameters=[1])["rows"] == [{"total_cents": 1299}]
+        call("query_readonly", fail=True, connection="orders", sql="SELECT User FROM mysql.user")
+        cross_tool = {"name": "find_cross_order", "connection": "orders", "description": "Cross-database lookup",
+                      "sql": join, "inputs": {"id": {"type": "integer"}}, "bind": ["id"]}
+        cross_draft = call("save_query_tool", tool=cross_tool)
+        cross_test = call("test_query_tool", name=cross_tool["name"], revision=cross_draft["revision"], arguments={"id": 1})
+        call("publish_query_tool", name=cross_tool["name"], revision=cross_test["revision"])
+        assert call(cross_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
+
+        set_scope("global_fixture_reader", True)
+        assert "mysql" in call("describe_database", connection="orders", list_databases=True)["databases"]
+        assert call("query_readonly", connection="orders",
+                    sql="SELECT User FROM mysql.user WHERE User = ?", parameters=["global_fixture_reader"])["rows"] == [
+            {"User": "global_fixture_reader"},
+        ]
+        set_scope("fixture_writer", True)
+        assert "专用 MySQL 账号" in call(
+            "query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders",
+        )["error"]
+        set_scope("ai_fixture_reader", False)
+        call(cross_tool["name"], fail=True, id=1)
 
         param_count = 129
         long_sql = "SELECT " + " " * (70 * 1024) + "total_cents FROM orders WHERE id IN (" + ",".join(["?"] * param_count) + ")"
@@ -188,4 +228,4 @@ with tempfile.TemporaryDirectory() as tmp:
         ui.terminate()
         ui.wait(timeout=10)
 
-print("AI MySQL grants, configurable limits, unlimited defaults, publication, rollback and rotating logs passed.")
+print("AI MySQL grants, cross-database queries, configurable limits, publication, rollback and rotating logs passed.")

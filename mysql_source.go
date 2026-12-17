@@ -29,16 +29,17 @@ var variableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
 var readStatement = regexp.MustCompile(`(?i)^(select|with)\b`)
 
 type MySQLConnection struct {
-	Name          string        `json:"name"`
-	Host          string        `json:"host"`
-	Port          int           `json:"port,omitempty"`
-	Database      string        `json:"database"`
-	User          string        `json:"user"`
-	PasswordEnv   string        `json:"passwordEnv,omitempty"`
-	LocalNoTLS    bool          `json:"localNoTls,omitempty"`
-	TLSMode       string        `json:"tlsMode,omitempty"`
-	AIReadOnly    bool          `json:"aiReadOnly,omitempty"`
-	AIQueryLimits aiQueryLimits `json:"aiQueryLimits,omitzero"`
+	Name            string        `json:"name"`
+	Host            string        `json:"host"`
+	Port            int           `json:"port,omitempty"`
+	Database        string        `json:"database"`
+	User            string        `json:"user"`
+	PasswordEnv     string        `json:"passwordEnv,omitempty"`
+	LocalNoTLS      bool          `json:"localNoTls,omitempty"`
+	TLSMode         string        `json:"tlsMode,omitempty"`
+	AIReadOnly      bool          `json:"aiReadOnly,omitempty"`
+	AICrossDatabase bool          `json:"aiCrossDatabase,omitempty"`
+	AIQueryLimits   aiQueryLimits `json:"aiQueryLimits,omitzero"`
 }
 
 func (c MySQLConnection) validate() error {
@@ -96,6 +97,7 @@ func (c MySQLConnection) credentialPath(catalog string, legacyLocal bool) string
 		c.Port = 3306
 	}
 	c.PasswordEnv, c.AIReadOnly, c.AIQueryLimits = "", false, aiQueryLimits{}
+	c.AICrossDatabase = false
 	c.TLSMode, c.LocalNoTLS = "", legacyLocal
 	identity, _ := json.Marshal(c)
 	return filepath.Join(catalog+".mysql", fmt.Sprintf("%x.dat", sha256.Sum256(identity)))
@@ -267,7 +269,7 @@ func executeMySQL(ctx context.Context, catalog string, connection MySQLConnectio
 	}
 	defer physical.Close()
 	if aiQuery {
-		if err := checkReadOnlyGrants(ctx, physical, connection.Database); err != nil {
+		if err := checkReadOnlyGrants(ctx, physical, connection); err != nil {
 			return failure(err)
 		}
 	}

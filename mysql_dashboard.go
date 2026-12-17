@@ -45,7 +45,7 @@ func (d *dashboard) pingMySQL(w http.ResponseWriter, r *http.Request) {
 			err = connErr
 			if connErr == nil {
 				defer conn.Close()
-				err = checkReadOnlyGrants(ctx, conn, input.Connection.Database)
+				err = checkReadOnlyGrants(ctx, conn, input.Connection)
 			}
 		} else {
 			err = db.PingContext(ctx)

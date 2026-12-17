@@ -105,9 +105,14 @@ jobs:
           GRANT SELECT ON orders_test.* TO 'fixture_reader'@'%';
           CREATE DATABASE unrelated;
           CREATE TABLE unrelated.hidden (id INT);
+          INSERT INTO unrelated.hidden VALUES (1);
           CREATE USER 'ai_fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
           GRANT SELECT ON `orders\_test`.* TO 'ai_fixture_reader'@'%';
           GRANT SELECT ON unrelated.* TO 'fixture_reader'@'%';
+          CREATE USER 'global_fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
+          GRANT SELECT ON *.* TO 'global_fixture_reader'@'%';
+          CREATE USER 'fixture_writer'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
+          GRANT SELECT, INSERT ON `orders\_test`.* TO 'fixture_writer'@'%';
           SQL
           export MCP_KIT_MYSQL_TEST_PRIVATE_HOST=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' local-mcp-kit-db)
           python tests/mysql_smoke.py dist/local-mcp-kit 33306

@@ -73,8 +73,8 @@ func validateAIQuery(connection MySQLConnection, query string, parameterCount in
 }
 
 // SHOW GRANTS without FOR includes mandatory roles. Accept only grants that
-// demonstrate a dedicated database-wide SELECT account, never role grants.
-func checkReadOnlyGrants(ctx context.Context, conn *sql.Conn, database string) error {
+// demonstrate a dedicated SELECT account, never role grants.
+func checkReadOnlyGrants(ctx context.Context, conn *sql.Conn, connection MySQLConnection) error {
 	rows, err := conn.QueryContext(ctx, "SHOW GRANTS")
 	if err != nil {
 		return fmt.Errorf("无法确认 MySQL 账号的只读授权: %w", err)
@@ -93,6 +93,13 @@ func checkReadOnlyGrants(ctx context.Context, conn *sql.Conn, database string) e
 	if err != nil {
 		return err
 	}
+	if connection.AICrossDatabase {
+		if crossDatabaseReadOnlyGrants(grants) {
+			return nil
+		}
+		return errors.New("AI 跨库只读需要专用 MySQL 账号，直接授予所需范围的 SELECT。请检查是否有其他权限、角色或授权选项")
+	}
+	database := connection.Database
 	if databaseReadOnlyGrants(database, grants, false) {
 		return nil
 	}
@@ -121,6 +128,25 @@ func databaseReadOnlyGrants(database string, grants []string, literal bool) bool
 		case strings.HasPrefix(grant, "GRANT USAGE ON *.* TO "):
 		case strings.HasPrefix(grant, target):
 			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+func crossDatabaseReadOnlyGrants(grants []string) bool {
+	found := false
+	for _, grant := range grants {
+		if strings.HasSuffix(grant, " WITH GRANT OPTION") {
+			return false
+		}
+		switch {
+		case strings.HasPrefix(grant, "GRANT USAGE ON *.* TO "):
+		case strings.HasPrefix(grant, "GRANT SELECT ON "):
+			found = true
+		case strings.HasPrefix(grant, "REVOKE SELECT ON "):
+			// MySQL partial revokes reduce an account's effective SELECT scope.
 		default:
 			return false
 		}
@@ -199,11 +225,32 @@ func (c Catalog) executeAIQuery(ctx context.Context, connection MySQLConnection,
 	return executeMySQL(ctx, c.path, connection, query, args, limits.MaxRows, limits.MaxResultBytes, true)
 }
 
-func (c Catalog) describeAIQuery(ctx context.Context, connection MySQLConnection, table string, offset int) (any, error) {
-	if table != "" && !validAIIdentifier(table) {
+type aiDatabaseDescription struct {
+	Connection    string `json:"connection"`
+	Database      string `json:"database"`
+	Table         string `json:"table"`
+	ListDatabases bool   `json:"list_databases"`
+	Offset        int    `json:"offset"`
+}
+
+func (c Catalog) describeAIQuery(ctx context.Context, connection MySQLConnection, input aiDatabaseDescription) (any, error) {
+	database := input.Database
+	if input.ListDatabases && (database != "" || input.Table != "") {
+		return nil, errors.New("列出数据库时请省略 database 和 table")
+	}
+	if database == "" {
+		database = connection.Database
+	}
+	if (input.ListDatabases || database != connection.Database) && !connection.AICrossDatabase {
+		return nil, errors.New("该连接尚未开启 AI 跨库只读")
+	}
+	if !validAIIdentifier(database) {
+		return nil, errors.New("数据库名称无效")
+	}
+	if input.Table != "" && !validAIIdentifier(input.Table) {
 		return nil, errors.New("表或视图名称无效")
 	}
-	if offset < 0 || offset > 1000000 {
+	if input.Offset < 0 || input.Offset > 1000000 {
 		return nil, errors.New("元数据分页位置超出范围")
 	}
 	slot, err := c.aiQuerySlot(connection.Name)
@@ -221,7 +268,7 @@ func (c Catalog) describeAIQuery(ctx context.Context, connection MySQLConnection
 		return nil, mysqlConnectionError(err)
 	}
 	defer physical.Close()
-	if err := checkReadOnlyGrants(ctx, physical, connection.Database); err != nil {
+	if err := checkReadOnlyGrants(ctx, physical, connection); err != nil {
 		return nil, err
 	}
 	tx, err := physical.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -229,15 +276,48 @@ func (c Catalog) describeAIQuery(ctx context.Context, connection MySQLConnection
 		return nil, mysqlConnectionError(err)
 	}
 	defer tx.Rollback()
-	const pageSize = 100
+	if input.ListDatabases {
+		return describeAIDatabases(ctx, tx, input.Offset)
+	}
+	return describeAIColumns(ctx, tx, database, input.Table, input.Offset)
+}
+
+const aiDescriptionPageSize = 100
+
+func describeAIDatabases(ctx context.Context, tx *sql.Tx, offset int) (any, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY BINARY SCHEMA_NAME LIMIT ? OFFSET ?",
+		aiDescriptionPageSize+1, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := struct {
+		Databases  []string `json:"databases"`
+		NextOffset int      `json:"next_offset,omitempty"`
+	}{Databases: make([]string, 0)}
+	for rows.Next() {
+		if len(result.Databases) == aiDescriptionPageSize {
+			result.NextOffset = offset + aiDescriptionPageSize
+			break
+		}
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		result.Databases = append(result.Databases, name)
+	}
+	return result, rows.Err()
+}
+
+func describeAIColumns(ctx context.Context, tx *sql.Tx, database, table string, offset int) (any, error) {
 	query := "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, LEFT(COLUMN_COMMENT, 256) FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA = ?"
-	args := []any{connection.Database}
+	args := []any{database}
 	if table != "" {
 		query += " AND BINARY TABLE_NAME = ?"
 		args = append(args, table)
 	}
-	query += " ORDER BY BINARY TABLE_NAME, ORDINAL_POSITION LIMIT " + strconv.Itoa(pageSize+1) + " OFFSET ?"
-	args = append(args, offset)
+	query += " ORDER BY BINARY TABLE_NAME, ORDINAL_POSITION LIMIT ? OFFSET ?"
+	args = append(args, aiDescriptionPageSize+1, offset)
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -255,10 +335,10 @@ func (c Catalog) describeAIQuery(ctx context.Context, connection MySQLConnection
 		Database   string   `json:"database"`
 		Columns    []column `json:"columns"`
 		NextOffset int      `json:"next_offset,omitempty"`
-	}{Database: connection.Database, Columns: make([]column, 0)}
+	}{Database: database, Columns: make([]column, 0)}
 	for rows.Next() {
-		if len(result.Columns) == pageSize {
-			result.NextOffset = offset + pageSize
+		if len(result.Columns) == aiDescriptionPageSize {
+			result.NextOffset = offset + aiDescriptionPageSize
 			break
 		}
 		var item column

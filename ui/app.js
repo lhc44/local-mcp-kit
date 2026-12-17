@@ -2340,7 +2340,7 @@ function renderConnections() {
   const items = (state.config.mysql || []).map(connection => node("article", "panel tool-card",
     node("span", "tag mysql", "MySQL"), node("h2", "", connection.name),
     node("p", "", connection.host + ":" + (connection.port || 3306) + " · " + connection.database,
-      connection.aiReadOnly && node("small", "caption", " · AI 整库只读")),
+      connection.aiReadOnly && node("small", "caption", connection.aiCrossDatabase ? " · AI 跨库只读" : " · AI 整库只读")),
     node("div", "actions",
       button("编辑连接", () => editMySQLConnection(connection), "small"),
       button("写查询", () => editQuery(null, connection.name), "small"),
@@ -2380,6 +2380,11 @@ function editMySQLConnection(original, afterSave) {
     updateTLSHint();
     const aiReadOnly = input("", "", "checkbox");
     aiReadOnly.checked = Boolean(original?.aiReadOnly);
+    const aiCrossDatabase = input("", "", "checkbox");
+    aiCrossDatabase.checked = Boolean(original?.aiCrossDatabase);
+    const updateReadOnly = () => { aiCrossDatabase.disabled = !aiReadOnly.checked; };
+    aiReadOnly.addEventListener("change", updateReadOnly);
+    updateReadOnly();
     const limits = [
       ["timeoutSeconds", "查询超时（秒）"],
       ["maxRows", "最大返回行数"],
@@ -2410,7 +2415,8 @@ function editMySQLConnection(original, afterSave) {
       return { name: name.value.trim(), host: host.value.trim(), port: Number(port.value || 3306),
         database: database.value.trim(), user: user.value.trim(), passwordEnv: passwordEnv.value.trim(),
         tlsMode: tls.value === "verify" ? undefined : tls.value,
-        aiReadOnly: aiReadOnly.checked, aiQueryLimits: readLimits() };
+        aiReadOnly: aiReadOnly.checked, aiCrossDatabase: aiReadOnly.checked && aiCrossDatabase.checked,
+        aiQueryLimits: readLimits() };
     };
     const connectionStatus = node("p", "caption", "可以先测试连接，再保存配置。");
     connectionStatus.setAttribute("role", "status");
@@ -2472,11 +2478,13 @@ function editMySQLConnection(original, afterSave) {
       state.windowsCredentials ? field("数据库密码", password, "由当前 Windows 用户加密保存。导出的配置不含密码。") :
         field("密码环境变量", passwordEnv, "输入变量名称。启动工作台与 MCP 服务的进程都须能读取此变量。"),
       node("label", "check-label", aiReadOnly, " 允许 AI 整库只读"),
-      node("p", "caption", "启用时，请使用只授予当前库 SELECT 的账号。"),
+      node("p", "caption", "请使用专用 SELECT 账号。默认在当前库查询，可在高级连接选项开启跨库查询。"),
       node("details", "", node("summary", "", "高级连接选项"),
         node("div", "form-stack",
           state.windowsCredentials && field("密码环境变量", passwordEnv, "也可由进程环境提供密码。"),
           forget,
+          node("label", "check-label", aiCrossDatabase, " 允许 AI 跨库只读"),
+          node("p", "caption", "开启后，AI 可浏览可见库并查询账号有 SELECT 权限的表。未指定库名时仍使用当前库。"),
           node("h3", "", "AI 查询限制"),
           node("p", "caption", "适用于临时查询、试跑和已发布的 AI 查询工具。填 0 或留空表示不限。"),
           node("div", "grid-two", ...limits.map(({ label, control }) => field(label, control))))),
