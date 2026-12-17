@@ -50,14 +50,22 @@ func TestCrossDatabaseReadOnlyGrants(t *testing.T) {
 		{"partial revocation", []string{global, "REVOKE SELECT ON `mysql`.* FROM `reader`@`%`"}, true},
 		{"write access", []string{global, "GRANT SELECT, INSERT ON `other`.* TO `reader`@`%`"}, false},
 		{"file access", []string{global, "GRANT FILE ON *.* TO `reader`@`%`"}, false},
-		{"role grant", []string{db, "GRANT `writer`@`%` TO `reader`@`%`"}, false},
+		{"combined metadata grants", []string{"GRANT SELECT, SHOW DATABASES ON *.* TO `reader`@`%`",
+			"GRANT SELECT, SHOW VIEW ON `other`.* TO `reader`@`%`"}, true},
+		{"column SELECT", []string{"GRANT SELECT (`order id`, `amount`) ON `app`.`orders` TO `reader`@`%`"}, true},
+		{"column writes", []string{"GRANT SELECT (`id`), UPDATE (`amount`) ON `app`.`orders` TO `reader`@`%`"}, false},
+		{"quoted column with comma", []string{"GRANT SELECT (`id, UPDATE`) ON `app`.`orders` TO `reader`@`%`"}, true},
+		{"admin option", []string{db, "GRANT `read`@`%` TO `reader`@`%` WITH ADMIN OPTION"}, false},
 		{"option to grant", []string{global + " WITH GRANT OPTION"}, false},
+		{"grant option before account limits", []string{global + " WITH GRANT OPTION MAX_USER_CONNECTIONS 10"}, false},
+		{"metadata without SELECT", []string{"GRANT SHOW DATABASES ON *.* TO `reader`@`%`"}, false},
 		{"no read grant", []string{usage}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := crossDatabaseReadOnlyGrants(tc.grants); got != tc.want {
-				t.Fatalf("crossDatabaseReadOnlyGrants = %v, want %v", got, tc.want)
+			hasSelect, roles, err := inspectCrossDatabaseGrants(tc.grants)
+			if got := hasSelect && err == nil && len(roles) == 0; got != tc.want {
+				t.Fatalf("read-only SELECT = %v, want %v (err = %v)", got, tc.want, err)
 			}
 		})
 	}
@@ -67,6 +75,24 @@ func TestCrossDatabaseReadOnlyGrants(t *testing.T) {
 	connection.AICrossDatabase = true
 	if connection.secretPath("catalog.json") != originalPasswordPath {
 		t.Fatal("enabling cross-database queries changed the saved MySQL password location")
+	}
+}
+
+func TestInspectMySQLRoleGrants(t *testing.T) {
+	assigned := "`readonly`@`%`, `analytics``read`@`%`"
+	hasSelect, roles, err := inspectCrossDatabaseGrants([]string{"GRANT " + assigned + " TO `reader`@`%`"})
+	if hasSelect || len(roles) != 1 || roles[0] != assigned || err != nil {
+		t.Fatalf("inspectCrossDatabaseGrants = %v, %v, %v", hasSelect, roles, err)
+	}
+	for _, grant := range []string{
+		"GRANT `role`@`%` TO `reader`@`%` WITH ADMIN OPTION",
+		"GRANT `role\\`@`%` TO `reader`@`%`",
+		"GRANT `role`@`%` OR `writer`@`%` TO `reader`@`%`",
+		"GRANT PROXY ON ''@'' TO `reader`@`%`",
+	} {
+		if _, _, err := inspectCrossDatabaseGrants([]string{grant}); err == nil {
+			t.Fatalf("unchecked role grant: %q", grant)
+		}
 	}
 }
 

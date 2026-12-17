@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ]
         databases = call("describe_database", connection="orders", list_databases=True)["databases"]
         assert {"orders_test", "unrelated"} <= set(databases), databases
-        assert "mysql" not in databases, databases
+        assert "mysql" in databases, databases
         call("describe_database", fail=True, list_databases=True)
         call("describe_database", fail=True, connection="orders", database="unrelated", list_databases=True)
         structure = call("describe_database", connection="orders", database="unrelated", table="hidden")
@@ -124,6 +124,19 @@ with tempfile.TemporaryDirectory() as tmp:
         cross_test = call("test_query_tool", name=cross_tool["name"], revision=cross_draft["revision"], arguments={"id": 1})
         call("publish_query_tool", name=cross_tool["name"], revision=cross_test["revision"])
         assert call(cross_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
+
+        role_connection = set_scope("fixture_role_reader", True)
+        api("mysql/ping", {"connection": role_connection}, "POST")
+        role_databases = call("describe_database", connection="orders", list_databases=True)["databases"]
+        assert {"orders_test", "unrelated"} <= set(role_databases), role_databases
+        assert "mysql" not in role_databases, role_databases
+        role_structure = call("describe_database", connection="orders", database="unrelated", table="hidden")
+        assert [col["name"] for col in role_structure["columns"]] == ["id"], role_structure
+        assert call(cross_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
+
+        set_scope("fixture_role_writer", True)
+        denied = call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders")
+        assert "INSERT 权限" in denied["error"], denied
 
         set_scope("global_fixture_reader", True)
         assert "mysql" in call("describe_database", connection="orders", list_databases=True)["databases"]
