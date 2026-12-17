@@ -554,7 +554,7 @@ with tempfile.TemporaryDirectory(prefix="MCP Dashboard ") as tmp:
             assert next(e for e in entries if e["method"] == "missing/method")["rpcCode"] == -32601
             assert {e["method"] for e in entries} >= {"prompts/list", "resources/list"}
             storage = dashboard_call("/api/record-storage")
-            assert storage["mcpLog"]["bytes"] == Path(storage["mcpLog"]["path"]).stat().st_size > 0
+            assert storage["mcpLog"]["bytes"] == sum(p.stat().st_size for p in Path(storage["mcpLog"]["path"]).glob("*/*.jsonl")) > 0
             assert storage["history"]["bytes"] == Path(storage["history"]["path"]).stat().st_size > 0
 
             old_runs = {"runs": dashboard_call("/api/history")}

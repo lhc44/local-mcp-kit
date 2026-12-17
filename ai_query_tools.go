@@ -71,7 +71,7 @@ func (spec queryToolSpec) validate(connection MySQLConnection) error {
 	if err := spec.tool().validateMySQL(); err != nil {
 		return err
 	}
-	return validateAIQuery(connection, spec.SQL, len(spec.Bind))
+	return validateAIQuery(connection, spec.SQL)
 }
 
 func (c Catalog) runManagedQuery(ctx context.Context, tool Tool, args map[string]json.RawMessage) Result {
@@ -255,9 +255,7 @@ func publishAIQueryDraft(ctx context.Context, path, name, revision string, appro
 		if draft.Test == nil || len(draft.Test.Columns) == 0 || draft.Test.ConnectionRevision != valueRevision(connection) {
 			return errors.New("请用当前连接配置成功试跑该草稿后再发布")
 		}
-		if !approved && connection.AIQuery.Publishing != "auto" {
-			return errors.New("该连接需要在工作台确认发布")
-		}
+
 		if _, exists := catalog.flows[name]; exists {
 			return errors.New("同名工作流已存在")
 		}
@@ -329,7 +327,7 @@ func rollbackAIQueryTool(path, name, expectedRevision, versionID string) error {
 		if err != nil {
 			return err
 		}
-		if err := validateAIQuery(connection, target.SQL, len(target.Bind)); err != nil {
+		if err := validateAIQuery(connection, target.SQL); err != nil {
 			return fmt.Errorf("历史版本不符合当前授权: %w", err)
 		}
 		if target.AIColumns == nil {

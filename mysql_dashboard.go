@@ -37,10 +37,19 @@ func (d *dashboard) pingMySQL(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	db, err := input.Connection.open(d.path, input.Password, false)
+	db, err := input.Connection.open(d.path, input.Password)
 	if err == nil {
 		defer db.Close()
-		err = db.PingContext(ctx)
+		if input.Connection.AIReadOnly {
+			conn, connErr := db.Conn(ctx)
+			err = connErr
+			if connErr == nil {
+				defer conn.Close()
+				err = checkReadOnlyGrants(ctx, conn, input.Connection.Database)
+			}
+		} else {
+			err = db.PingContext(ctx)
+		}
 	}
 	if err != nil {
 		dashboardError(w, http.StatusUnprocessableEntity, mysqlConnectionError(err))

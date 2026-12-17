@@ -8,58 +8,31 @@ import (
 	"testing"
 )
 
-func TestAIQueryScope(t *testing.T) {
-	connection := MySQLConnection{Name: "source", Database: "app", AIQuery: &aiQueryPolicy{
-		Scope: "tables", Tables: []string{"allowed", "other_allowed"},
-	}}
+func TestDatabaseReadOnlyGrants(t *testing.T) {
+	usage := "GRANT USAGE ON *.* TO `reader`@`%`"
+	selectDB := "GRANT SELECT ON `orders\\_test`.* TO `reader`@`%`"
+	selectLiteral := "GRANT SELECT ON `orders_test`.* TO `reader`@`%`"
 	tests := []struct {
-		sql  string
-		args int
-		ok   bool
+		name    string
+		grants  []string
+		literal bool
+		want    bool
 	}{
-		{"SELECT 1", 0, true},
-		{"SELECT id FROM `app`.`allowed` WHERE id = ? OR id = ?", 2, true},
-		{"SELECT SUM(a.id) FROM allowed a JOIN other_allowed b ON a.id = b.id", 0, true},
-		{"WITH a AS (SELECT id FROM allowed), b AS (SELECT id FROM a) SELECT * FROM b", 0, true},
-		{"WITH RECURSIVE n AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM n WHERE id < 2) SELECT id FROM n", 0, true},
-		{"SELECT id FROM allowed WHERE id IN (SELECT id FROM other_allowed)", 0, true},
-		{"SELECT id FROM allowed UNION ALL SELECT id FROM other_allowed", 0, true},
-		{"SELECT id FROM allowed;", 0, true},
-		{"SELECT '?' AS marker FROM allowed WHERE id = 1", 0, true},
-		{"SELECT '中文' AS name FROM allowed", 0, true},
-		{"SELECT id FROM `dual`", 0, false},
-		{"SELECT id FROM allowed WHERE id = ?", 0, false},
-		{"SELECT id FROM private", 0, false},
-		{"SELECT id FROM otherdb.allowed", 0, false},
-		{"SELECT id FROM allowed WHERE id IN (SELECT id FROM private)", 0, false},
-		{"SELECT id FROM allowed UNION ALL SELECT id FROM private", 0, false},
-		{"WITH a AS (SELECT id FROM private) SELECT * FROM a", 0, false},
-		{"WITH private AS (SELECT id FROM allowed) SELECT * FROM app.private", 0, false},
-		{"WITH a AS (SELECT id FROM b), b AS (SELECT id FROM allowed) SELECT * FROM a", 0, false},
-		{"SELECT id FROM allowed WHERE id IN (WITH private AS (SELECT id FROM allowed) SELECT id FROM private) UNION ALL SELECT id FROM private", 0, false},
-		{"SELECT id FROM allowed; SELECT id FROM private", 0, false},
-		{"SELECT id FROM allowed /*! UNION SELECT id FROM private */", 0, false},
-		{"WITH a AS (SELECT id FROM allowed) DELETE FROM allowed", 0, false},
-		{"SELECT id FROM allowed FOR UPDATE", 0, false},
-		{"SELECT id FROM allowed INTO OUTFILE '/tmp/fixture'", 0, false},
-		{"SELECT @x := id FROM allowed", 0, false},
-		{"SELECT LOAD_FILE('fixture')", 0, false},
-		{"SELECT GET_LOCK('test', 10)", 0, false},
-		{"SELECT app.custom_function()", 0, false},
+		{"dedicated reader", []string{usage, selectDB}, false, true},
+		{"wildcard schema", []string{usage, selectLiteral}, false, false},
+		{"server with literal schema names", []string{usage, selectLiteral}, true, true},
+		{"global file access", []string{selectDB, "GRANT FILE ON *.* TO `reader`@`%`"}, false, false},
+		{"other database", []string{selectDB, "GRANT SELECT ON `other`.* TO `reader`@`%`"}, false, false},
+		{"role grant", []string{selectDB, "GRANT `writer`@`%` TO `reader`@`%`"}, false, false},
+		{"option to grant", []string{selectDB + " WITH GRANT OPTION"}, false, false},
+		{"no database grant", []string{usage}, false, false},
 	}
-	for _, test := range tests {
-		t.Run(test.sql, func(t *testing.T) {
-			if err := validateAIQuery(connection, test.sql, test.args); (err == nil) != test.ok {
-				t.Fatalf("wanted accepted=%v, got %v", test.ok, err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := databaseReadOnlyGrants("orders_test", tc.grants, tc.literal); got != tc.want {
+				t.Fatalf("databaseReadOnlyGrants = %v, want %v", got, tc.want)
 			}
 		})
-	}
-	connection.AIQuery = &aiQueryPolicy{Scope: "database"}
-	if err := validateAIQuery(connection, "SELECT id FROM app.new_table", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateAIQuery(connection, "SELECT id FROM otherdb.new_table", 0); err == nil {
-		t.Fatal("whole-database policy allowed another database")
 	}
 }
 
@@ -68,7 +41,7 @@ func TestAIQueryDraftPublicationAndRollback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "catalog.json")
 	config := emptyConfig()
 	config.MySQL = []MySQLConnection{{Name: "source", Host: "127.0.0.1", Database: "app", User: "reader",
-		AIQuery: &aiQueryPolicy{Scope: "tables", Tables: []string{"orders"}, Publishing: "review"}}}
+		AIReadOnly: true}}
 	if err := saveConfig(path, config); err != nil {
 		t.Fatal(err)
 	}
@@ -99,18 +72,12 @@ func TestAIQueryDraftPublicationAndRollback(t *testing.T) {
 	}
 	columns := []queryColumn{{Name: "id", Type: "INT"}}
 	tested := stamp(columns)
-	if _, err := publishAIQueryDraft(ctx, path, spec.Name, tested, false); err == nil {
-		t.Fatal("MCP bypassed manual review mode")
-	}
-	first, err := publishAIQueryDraft(ctx, path, spec.Name, tested, true)
+	first, err := publishAIQueryDraft(ctx, path, spec.Name, tested, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := saveAIQueryDraft(ctx, path, spec, "", "stale"); err == nil {
 		t.Fatal("stale tool revision accepted")
-	}
-	if err := modify(path, false, func(cfg *Config) error { cfg.MySQL[0].AIQuery.Publishing = "auto"; return nil }); err != nil {
-		t.Fatal(err)
 	}
 	spec.SQL = "SELECT id FROM orders WHERE id >= ?"
 	if _, err := saveAIQueryDraft(ctx, path, spec, "", first.Revision); err != nil {
@@ -143,7 +110,7 @@ func TestAIQueryDraftPublicationAndRollback(t *testing.T) {
 	if !updated.published(spec.Name) {
 		t.Fatal("restored managed query not visible")
 	}
-	config.MySQL[0].AIQuery = nil
+	config.MySQL[0].AIReadOnly = false
 	disabled := newCatalog(config, path)
 	if disabled.published(spec.Name) || disabled.runTool(ctx, config.Tools[0], map[string]json.RawMessage{"id": json.RawMessage("1")}).Error == "" {
 		t.Fatal("disabling permission must hide and prevent execution of the managed tool")

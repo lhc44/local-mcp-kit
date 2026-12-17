@@ -29,15 +29,15 @@ var variableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
 var readStatement = regexp.MustCompile(`(?i)^(select|with)\b`)
 
 type MySQLConnection struct {
-	Name        string         `json:"name"`
-	Host        string         `json:"host"`
-	Port        int            `json:"port,omitempty"`
-	Database    string         `json:"database"`
-	User        string         `json:"user"`
-	PasswordEnv string         `json:"passwordEnv,omitempty"`
-	LocalNoTLS  bool           `json:"localNoTls,omitempty"`
-	TLSMode     string         `json:"tlsMode,omitempty"`
-	AIQuery     *aiQueryPolicy `json:"aiQuery,omitempty"`
+	Name        string `json:"name"`
+	Host        string `json:"host"`
+	Port        int    `json:"port,omitempty"`
+	Database    string `json:"database"`
+	User        string `json:"user"`
+	PasswordEnv string `json:"passwordEnv,omitempty"`
+	LocalNoTLS  bool   `json:"localNoTls,omitempty"`
+	TLSMode     string `json:"tlsMode,omitempty"`
+	AIReadOnly  bool   `json:"aiReadOnly,omitempty"`
 }
 
 func (c MySQLConnection) validate() error {
@@ -67,8 +67,8 @@ func (c MySQLConnection) validate() error {
 	default:
 		return fmt.Errorf("unknown MySQL TLS mode %q", c.TLSMode)
 	}
-	if c.AIQuery != nil {
-		return c.AIQuery.validate(c.Database)
+	if c.AIReadOnly {
+		return validateAIReadOnlyDatabase(c.Database)
 	}
 	return nil
 }
@@ -91,7 +91,7 @@ func (c MySQLConnection) credentialPath(catalog string, legacyLocal bool) string
 	if c.Port == 0 {
 		c.Port = 3306
 	}
-	c.PasswordEnv, c.AIQuery = "", nil
+	c.PasswordEnv, c.AIReadOnly = "", false
 	c.TLSMode, c.LocalNoTLS = "", legacyLocal
 	identity, _ := json.Marshal(c)
 	return filepath.Join(catalog+".mysql", fmt.Sprintf("%x.dat", sha256.Sum256(identity)))
@@ -122,7 +122,7 @@ func mysqlConnectionError(err error) error {
 	return err
 }
 
-func (c MySQLConnection) open(catalog string, override string, aiQuery bool) (*sql.DB, error) {
+func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -155,14 +155,7 @@ func (c MySQLConnection) open(catalog string, override string, aiQuery bool) (*s
 		cfg.TLSConfig = "false"
 	}
 	cfg.Timeout = 5 * time.Second
-	if aiQuery {
-		// Match the SQL parser's string semantics regardless of global sql_mode.
-		seconds, _, _ := c.AIQuery.limits()
-		cfg.Params = map[string]string{
-			"sql_mode":           "'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'",
-			"max_execution_time": strconv.Itoa(seconds * 1000),
-		}
-	}
+	cfg.MultiStatements = false
 	if err := cfg.Apply(mysql.Charset("utf8mb4", "")); err != nil {
 		return nil, err
 	}
@@ -253,13 +246,25 @@ func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLC
 	return executeMySQL(ctx, catalog, connection, tool.SQL, bound, maxRows, maxBytes, false)
 }
 
-func executeMySQL(ctx context.Context, catalog string, connection MySQLConnection, query string, args []any, maxRows, maxBytes int, aiQuery bool) Result {
-	db, err := connection.open(catalog, "", aiQuery)
+func executeMySQL(ctx context.Context, catalog string, connection MySQLConnection, query string, args []any, maxRows, maxBytes int, aiQuery bool) (out Result) {
+	started := time.Now()
+	defer func() { recordSQLCall(catalog, connection.Name, query, started, out) }()
+	db, err := connection.open(catalog, "")
 	if err != nil {
 		return failure(err)
 	}
 	defer db.Close()
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	physical, err := db.Conn(ctx)
+	if err != nil {
+		return failure(mysqlConnectionError(err))
+	}
+	defer physical.Close()
+	if aiQuery {
+		if err := checkReadOnlyGrants(ctx, physical, connection.Database); err != nil {
+			return failure(err)
+		}
+	}
+	tx, err := physical.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return failure(mysqlConnectionError(err))
 	}
