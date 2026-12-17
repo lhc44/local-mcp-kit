@@ -98,6 +98,40 @@ with tempfile.TemporaryDirectory() as tmp:
         api("catalog", {"config": fixed["config"], "revision": fixed["revision"]}, "PUT")
 
 
+        param_count = 129
+        long_sql = "SELECT " + " " * (70 * 1024) + "total_cents FROM orders WHERE id IN (" + ",".join(["?"] * param_count) + ")"
+        assert call("query_readonly", connection="orders", sql=long_sql, parameters=[1] * param_count)["rows"] == [{"total_cents": 1299}]
+        long_tool = {"name": "find_order_large", "connection": "orders", "description": "Large query and binding count",
+                     "sql": long_sql, "inputs": {"id": {"type": "integer"}}, "bind": ["id"] * param_count}
+        large_draft = call("save_query_tool", tool=long_tool)
+        large_test = call("test_query_tool", name=long_tool["name"], revision=large_draft["revision"], arguments={"id": 1})
+        call("publish_query_tool", name=long_tool["name"], revision=large_test["revision"])
+        assert call(long_tool["name"], id=2)["rows"] == [{"total_cents": 999}]
+
+        limited = api("catalog")
+        limited["config"]["mysql"][0]["aiQueryLimits"] = {
+            "timeoutSeconds": 1, "maxRows": 1, "maxResultBytes": 1024, "maxSQLBytes": 128, "maxParameters": 2,
+        }
+        api("catalog", {"config": limited["config"], "revision": limited["revision"]}, "PUT")
+        assert "128 字节" in call("query_readonly", fail=True, connection="orders", sql=long_sql, parameters=[1] * param_count)["error"]
+        assert "128 字节" in call(long_tool["name"], fail=True, id=1)["error"]
+        too_many = call("query_readonly", fail=True, connection="orders",
+                        sql="SELECT id FROM orders WHERE id IN (?,?,?)", parameters=[1, 2, 3])
+        assert "2 个上限" in too_many["error"], too_many
+        masked_tool = dict(long_tool, name="limited_draft", sql="SELECT id FROM orders WHERE id IN (?,?,?)", bind=["id"] * 3)
+        assert "2 个上限" in call("save_query_tool", fail=True, tool=masked_tool)["error"]
+        assert "1 rows" in call("query_readonly", fail=True, connection="orders", sql="SELECT id FROM orders")["error"]
+        assert "1024 bytes" in call("query_readonly", fail=True, connection="orders", sql="SELECT REPEAT('x',4096) AS payload")["error"]
+        timeout = call("query_readonly", fail=True, connection="orders", sql="SELECT SLEEP(3)")
+        assert "deadline" in timeout["error"].lower(), timeout
+
+        unlimited = api("catalog")
+        unlimited["config"]["mysql"][0]["aiQueryLimits"] = {
+            "timeoutSeconds": 0, "maxRows": 0, "maxResultBytes": 0, "maxSQLBytes": 0, "maxParameters": 0,
+        }
+        api("catalog", {"config": unlimited["config"], "revision": unlimited["revision"]}, "PUT")
+        assert call(long_tool["name"], id=1)["rows"] == [{"total_cents": 1299}]
+
         tool = {"name": "find_order", "connection": "orders", "description": "Find orders",
                 "sql": "SELECT total_cents FROM orders WHERE id = ?",
                 "inputs": {"id": {"type": "integer"}}, "bind": ["id"]}
@@ -134,7 +168,7 @@ with tempfile.TemporaryDirectory() as tmp:
         snapshot = api("catalog")
         del snapshot["config"]["mysql"][0]["aiReadOnly"]
         api("catalog", {"config": snapshot["config"], "revision": snapshot["revision"]}, "PUT")
-        assert not {"query_readonly", tool["name"]} & names()
+        assert not {"query_readonly", tool["name"], long_tool["name"]} & names()
         sql_logs = api("sql-log")["entries"]
         assert any(item["rowCount"] == 201 for item in sql_logs if "rowCount" in item), sql_logs
         assert any("WHERE id = ?" in item["sql"] and item["connection"] == "orders" for item in sql_logs)
@@ -154,4 +188,4 @@ with tempfile.TemporaryDirectory() as tmp:
         ui.terminate()
         ui.wait(timeout=10)
 
-print("Lean AI MySQL discovery, database grants, unlimited results, automatic publication, rollback and rotating logs passed.")
+print("AI MySQL grants, configurable limits, unlimited defaults, publication, rollback and rotating logs passed.")

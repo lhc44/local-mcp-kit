@@ -310,7 +310,7 @@ func (tool Tool) validate() error {
 		return err
 	}
 	if tool.Kind == "mysql" {
-		return tool.validateMySQL()
+		return tool.validateMySQL(tool.AIColumns != nil)
 	}
 	if tool.AIColumns != nil || tool.Connection != "" || tool.SQL != "" || len(tool.Bind) != 0 || tool.MaxRows != nil || tool.MaxResultBytes != nil {
 		return errors.New("SQL settings require a MySQL tool")

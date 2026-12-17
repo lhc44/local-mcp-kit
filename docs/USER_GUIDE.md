@@ -151,6 +151,34 @@ MCP 调用成功时，直接执行 MySQL 查询或以单次 MySQL 查询作为�
 
 AI 查询默认超时为 0，Local MCP Kit 持续等待，直到客户端取消、数据库返回或连接中断。查询使用 SQL 自身的 LIMIT，MySQL 服务器和客户端也可有独立的执行或响应限制。同一个工作区里的同名连接一次只执行一个 AI 查询或结构读取。
 
+### AI 查询限制
+
+在 **开发连接 → 编辑连接 → 高级连接选项 → AI 查询限制** 调整以下项目。各项填 0 或留空表示不限。同一连接的临时查询、草稿试跑和已发布的 AI 查询工具会读取这份设置。
+
+也可以在工作区 JSON 的对应 MySQL 连接里写入 `aiQueryLimits`。字段可单独省略，省略时按 0 处理。
+
+```json
+{
+  "aiQueryLimits": {
+    "timeoutSeconds": 0,
+    "maxRows": 0,
+    "maxResultBytes": 0,
+    "maxSQLBytes": 0,
+    "maxParameters": 0
+  }
+}
+```
+
+| 字段 | 单位 |
+| --- | --- |
+| `timeoutSeconds` | 查询执行秒数 |
+| `maxRows` | 返回行数 |
+| `maxResultBytes` | 结果字节数 |
+| `maxSQLBytes` | 单条 SQL 文本的 UTF-8 字节数 |
+| `maxParameters` | 绑定次数，每个问号占一个位置 |
+
+正数启用对应上限。应用会用错误报告超限查询。MCP 请求报文和工作区文件仍有各自的容量约束。
+
 | MCP 工具 | 用法 |
 | --- | --- |
 | `describe_database` | 省略连接时列出开放的数据源。带连接和可选表名时返回字段、类型、键和注释，分页使用返回的 `next_offset` |
