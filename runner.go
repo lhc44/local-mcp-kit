@@ -32,6 +32,8 @@ type Result struct {
 	stderrTruncated bool
 	mysqlQuery      bool
 	workflowOutput  bool
+	queryColumns    []queryColumn
+	rowCount        *int
 }
 
 func failure(err error) Result {
@@ -494,6 +496,10 @@ func (c Catalog) call(ctx context.Context, name string, args map[string]json.Raw
 	if tool, ok := c.tools[name]; ok {
 		record.Kind, record.Title, details = "tool", tool.Title, tool.SaveDetails
 		result = c.runTool(ctx, tool, args)
+		if tool.AIColumns != nil {
+			details = false
+			record.RowCount = result.rowCount
+		}
 	} else if flow, ok := c.flows[name]; ok {
 		record.Kind, record.Title, details = "flow", flow.Title, flow.SaveDetails
 		var observe func(StepTrace)
@@ -527,6 +533,9 @@ func (c Catalog) call(ctx context.Context, name string, args map[string]json.Raw
 
 func (c Catalog) runTool(ctx context.Context, tool Tool, args map[string]json.RawMessage) Result {
 	if tool.Kind == "mysql" {
+		if tool.AIColumns != nil {
+			return c.runManagedQuery(ctx, tool, args)
+		}
 		return tool.runMySQL(ctx, c.path, c.mysql[tool.Connection], args)
 	}
 	return tool.run(ctx, c.base, args)
@@ -534,7 +543,7 @@ func (c Catalog) runTool(ctx context.Context, tool Tool, args map[string]json.Ra
 
 func (c Catalog) published(name string) bool {
 	if tool, ok := c.tools[name]; ok {
-		return !tool.LocalOnly
+		return !tool.LocalOnly && (tool.AIColumns == nil || c.mysql[tool.Connection].AIQuery != nil)
 	}
 	if flow, ok := c.flows[name]; ok {
 		return !flow.LocalOnly

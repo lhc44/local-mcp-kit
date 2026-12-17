@@ -16,6 +16,7 @@ const (
 )
 
 type RunRecord struct {
+	RowCount    *int        `json:"rowCount,omitempty"`
 	Title       string      `json:"title,omitempty"`
 	Kind        string      `json:"kind,omitempty"`
 	ExitCode    *int        `json:"exitCode,omitempty"`

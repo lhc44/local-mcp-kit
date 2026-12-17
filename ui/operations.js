@@ -370,6 +370,7 @@ function renderHistory() {
         new Date(run.at).toLocaleString(),
         { workbench: "工作台", cli: "命令行", mcp: "MCP" }[run.source] || run.source,
         Number.isFinite(run.elapsedMs) ? run.elapsedMs + " ms" : "",
+        Number.isInteger(run.rowCount) ? run.rowCount + " 行" : "",
         Number.isInteger(run.exitCode) ? "退出码 " + run.exitCode : "",
         run.failedStep && "失败步骤 " + run.failedStep,
       ].filter(Boolean);
@@ -497,6 +498,7 @@ function renderMCPLog() {
         new Date(entry.at).toLocaleString(),
         entry.target,
         entry.id !== undefined && "ID " + JSON.stringify(entry.id),
+        Number.isInteger(entry.rowCount) && entry.rowCount + " 行",
         Number.isFinite(entry.elapsedMs) && entry.elapsedMs + " ms",
         Number.isInteger(entry.rpcCode) && "JSON-RPC " + entry.rpcCode,
       ].filter(Boolean).join(" · ");
@@ -568,4 +570,142 @@ function showMCPExchange(entry) {
     !entry.request && !entry.response && node("p", "caption", "此条记录只有摘要。启用 JSON 记录后，将显示新报文的内容。"),
     entry.request && !entry.response && node("p", "caption", "此条记录没有响应报文。"),
     node("div", "dialog-footer", button("关闭报文", () => dialog.close()))), true);
+}
+
+function openAIQueryTools() {
+  openDialog("AI 查询工具", () => {
+    const list = node("div", "form-stack");
+    const error = errorBox();
+    const refresh = async () => {
+      showError(error);
+      try {
+        const data = await api("ai-queries");
+        const drafts = Object.values(data.drafts || {});
+        const history = data.tools.filter(tool => data.versions?.some(version => version.tool.name === tool.name));
+        list.replaceChildren(
+          ...(drafts.length ? drafts.map(draft => node("section", "panel panel-pad context-row",
+            node("div", "", node("h3", "", draft.tool.name),
+              node("p", "caption", [draft.tool.connection, draft.test ? "已试跑" : "待试跑"].join(" · "))),
+            button("查看与发布", () => reviewAIQueryDraft(data, draft), "small")))
+            : [node("p", "caption", "暂无草稿。在开发连接中开放 AI 查询后，可以让 MCP 客户端创建草稿。")]),
+          history.length ? node("h3", "", "版本记录") : null,
+          ...history.map(tool => node("section", "panel panel-pad context-row", node("code", "", tool.name),
+            button("查看历史版本", () => reviewAIQueryVersions(data, tool), "small"))));
+      } catch (err) {
+        showError(error, localError(err));
+      }
+    };
+    void refresh();
+    return node("div", "form-stack", error, list,
+      node("div", "dialog-footer", button("关闭", () => dialog.close()), button("刷新", refresh)));
+  }, true);
+}
+
+function reviewAIQueryDraft(data, draft) {
+  const tool = draft.tool;
+  const old = data.tools.find(item => item.name === tool.name);
+  let revision = data.draftRevisions[tool.name];
+  openDialog("审核 " + tool.name, () => {
+    const error = errorBox();
+    const result = node("div", "form-stack");
+    const status = node("p", "caption");
+    const controls = Object.entries(tool.inputs || {}).map(([key, param]) => {
+      const control = valueControl(param.type, undefined, param.optional);
+      const include = param.optional ? input("", "", "checkbox") : null;
+      if (include) {
+        control.addEventListener("input", () => { include.checked = control.value !== ""; });
+        include.addEventListener("input", () => {
+          if (include.checked && param.type === "boolean" && control.value === "") control.value = "false";
+        });
+      }
+      return { key, param, control, include };
+    });
+    let tested = draft.test;
+    const refresh = () => {
+      publish.disabled = !tested;
+      status.textContent = tested
+        ? "已试跑 · 返回 " + tested.rowCount + " 行 · " + tested.columns.map(c => c.name + " (" + c.type + ")").join("、")
+        : "用示例参数试跑后即可发布。";
+    };
+    const apply = async (action, extra = {}) => {
+      showError(error);
+      trial.disabled = publish.disabled = discard.disabled = true;
+      try {
+        const response = await api("ai-query-drafts/" + action, "POST", { name: tool.name, revision, ...extra });
+        if (action === "test") {
+          revision = response.revision;
+          tested = { rowCount: response.result.row_count, columns: response.columns };
+          result.replaceChildren(node("h3", "", "试跑结果"), node("pre", "", JSON.stringify(response.result, null, 2)));
+        } else {
+          updateSnapshot(await api("catalog"));
+          render();
+          toast(action === "publish" ? "已发布查询工具。" : "草稿已删除。");
+          openAIQueryTools();
+        }
+      } catch (err) {
+        showError(error, localError(err));
+      } finally {
+        trial.disabled = discard.disabled = false;
+        refresh();
+      }
+    };
+    const trial = button("试跑草稿", async () => {
+      try {
+        const args = Object.fromEntries(controls.filter(({ include }) => !include || include.checked)
+          .map(({ key, param, control }) => [key, toolValue(control.value, param.type)]));
+        await apply("test", { arguments: args });
+      } catch (err) {
+        showError(error, localError(err));
+      }
+    });
+    const discard = button("删除草稿", async () => {
+      if (await confirmAction("删除查询草稿？", "还可让 AI 重新创建草稿。", "删除")) await apply("discard");
+    }, "small danger");
+    const publish = button("确认发布", async () => {
+      if (await confirmAction("发布查询工具？", "发布后，MCP 客户端可按工作区的发布设置使用该查询。", "发布", false)) await apply("publish");
+    }, "primary");
+    refresh();
+    return node("div", "form-stack",
+      node("p", "", tool.description), node("p", "caption", "连接 " + tool.connection),
+      node("div", old ? "grid-two" : "form-stack",
+        old && node("section", "", node("h3", "", "当前 SQL"), node("pre", "", old.sql)),
+        node("section", "", node("h3", "", "草稿 SQL"), node("pre", "", tool.sql))),
+      old && node("details", "", node("summary", "", "对比参数定义"),
+        node("div", "grid-two", node("pre", "", JSON.stringify(old.inputs || {}, null, 2)),
+          node("pre", "", JSON.stringify(tool.inputs || {}, null, 2)))),
+      ...controls.map(({ key, param, control, include }) =>
+        node("div", "run-parameter", field(key, control, param.description, !include),
+          include && node("label", "check-label", include, " 传入此参数"))),
+      status, error, result,
+      node("div", "dialog-footer", button("返回", openAIQueryTools), discard, trial, publish));
+  }, true);
+}
+
+function reviewAIQueryVersions(data, tool) {
+  openDialog("版本记录 · " + tool.name, () => {
+    const error = errorBox();
+    const controls = data.versions.filter(version => version.tool.name === tool.name).map(version => {
+      const restore = button("恢复此版本", async () => {
+        if (!(await confirmAction("恢复该版本？", "本次恢复前的版本会保留在历史中。", "恢复", false))) return;
+        restore.disabled = true;
+        showError(error);
+        try {
+          await api("ai-query-drafts/rollback", "POST",
+            { name: tool.name, revision: data.toolRevisions[tool.name], version: version.id });
+          updateSnapshot(await api("catalog"));
+          render();
+          toast("已恢复查询版本。");
+          openAIQueryTools();
+        } catch (err) {
+          showError(error, localError(err));
+          restore.disabled = false;
+        }
+      });
+      return node("details", "panel panel-pad", node("summary", "", new Date(version.replaced).toLocaleString()),
+        node("p", "", version.tool.description), node("pre", "", version.tool.sql),
+        version.tool.aiColumns ? restore : node("p", "caption", "此版本来自手动工具。可使用旧 SQL 新建草稿，试跑后重新发布。"));
+    });
+    return node("div", "form-stack", error, ...controls,
+      node("div", "dialog-footer", button("返回", openAIQueryTools)));
+  }, true);
 }

@@ -170,6 +170,8 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", d.settings)
 	mux.HandleFunc("PUT /api/settings", d.settings)
 	mux.HandleFunc("POST /api/mysql/ping", d.pingMySQL)
+	mux.HandleFunc("GET /api/ai-queries", d.aiQueries)
+	mux.HandleFunc("POST /api/ai-query-drafts/{action}", d.changeAIQuery)
 	mux.HandleFunc("POST /api/workspace", d.createWorkspace)
 	mux.HandleFunc("PUT /api/mysql/password", d.setMySQLPassword)
 	mux.HandleFunc("GET /api/stats", d.stats)

@@ -29,14 +29,15 @@ var variableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
 var readStatement = regexp.MustCompile(`(?i)^(select|with)\b`)
 
 type MySQLConnection struct {
-	Name        string `json:"name"`
-	Host        string `json:"host"`
-	Port        int    `json:"port,omitempty"`
-	Database    string `json:"database"`
-	User        string `json:"user"`
-	PasswordEnv string `json:"passwordEnv,omitempty"`
-	LocalNoTLS  bool   `json:"localNoTls,omitempty"`
-	TLSMode     string `json:"tlsMode,omitempty"`
+	Name        string         `json:"name"`
+	Host        string         `json:"host"`
+	Port        int            `json:"port,omitempty"`
+	Database    string         `json:"database"`
+	User        string         `json:"user"`
+	PasswordEnv string         `json:"passwordEnv,omitempty"`
+	LocalNoTLS  bool           `json:"localNoTls,omitempty"`
+	TLSMode     string         `json:"tlsMode,omitempty"`
+	AIQuery     *aiQueryPolicy `json:"aiQuery,omitempty"`
 }
 
 func (c MySQLConnection) validate() error {
@@ -66,6 +67,9 @@ func (c MySQLConnection) validate() error {
 	default:
 		return fmt.Errorf("unknown MySQL TLS mode %q", c.TLSMode)
 	}
+	if c.AIQuery != nil {
+		return c.AIQuery.validate(c.Database)
+	}
 	return nil
 }
 
@@ -87,7 +91,7 @@ func (c MySQLConnection) credentialPath(catalog string, legacyLocal bool) string
 	if c.Port == 0 {
 		c.Port = 3306
 	}
-	c.PasswordEnv = ""
+	c.PasswordEnv, c.AIQuery = "", nil
 	c.TLSMode, c.LocalNoTLS = "", legacyLocal
 	identity, _ := json.Marshal(c)
 	return filepath.Join(catalog+".mysql", fmt.Sprintf("%x.dat", sha256.Sum256(identity)))
@@ -118,7 +122,7 @@ func mysqlConnectionError(err error) error {
 	return err
 }
 
-func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) {
+func (c MySQLConnection) open(catalog string, override string, aiQuery bool) (*sql.DB, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -151,6 +155,14 @@ func (c MySQLConnection) open(catalog string, override string) (*sql.DB, error) 
 		cfg.TLSConfig = "false"
 	}
 	cfg.Timeout = 5 * time.Second
+	if aiQuery {
+		// Match the SQL parser's string semantics regardless of global sql_mode.
+		seconds, _, _ := c.AIQuery.limits()
+		cfg.Params = map[string]string{
+			"sql_mode":           "'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'",
+			"max_execution_time": strconv.Itoa(seconds * 1000),
+		}
+	}
 	if err := cfg.Apply(mysql.Charset("utf8mb4", "")); err != nil {
 		return nil, err
 	}
@@ -192,13 +204,10 @@ func (tool Tool) validateMySQL() error {
 	return validateTimeout(tool.Timeout)
 }
 
-func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLConnection, arguments map[string]json.RawMessage) Result {
-	if !readStatement.MatchString(strings.TrimSpace(tool.SQL)) {
-		return failure(errors.New("expected a SELECT or WITH query"))
-	}
+func mysqlToolArguments(tool Tool, arguments map[string]json.RawMessage) ([]any, error) {
 	values, err := validateArguments(arguments, tool.Inputs)
 	if err != nil {
-		return failure(err)
+		return nil, err
 	}
 	bound := make([]any, 0, len(tool.Bind))
 	for _, name := range tool.Bind {
@@ -221,9 +230,31 @@ func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLC
 			bound = append(bound, value)
 		}
 	}
+	return bound, nil
+}
+
+func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLConnection, arguments map[string]json.RawMessage) Result {
+	if !readStatement.MatchString(strings.TrimSpace(tool.SQL)) {
+		return failure(errors.New("expected a SELECT or WITH query"))
+	}
+	bound, err := mysqlToolArguments(tool, arguments)
+	if err != nil {
+		return failure(err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, duration(tool.Timeout, 20))
 	defer cancel()
-	db, err := connection.open(catalog, "")
+	maxRows, maxBytes := defaultQueryRows, defaultQueryBytes
+	if tool.MaxRows != nil {
+		maxRows = *tool.MaxRows
+	}
+	if tool.MaxResultBytes != nil {
+		maxBytes = *tool.MaxResultBytes
+	}
+	return executeMySQL(ctx, catalog, connection, tool.SQL, bound, maxRows, maxBytes, false)
+}
+
+func executeMySQL(ctx context.Context, catalog string, connection MySQLConnection, query string, args []any, maxRows, maxBytes int, aiQuery bool) Result {
+	db, err := connection.open(catalog, "", aiQuery)
 	if err != nil {
 		return failure(err)
 	}
@@ -233,40 +264,36 @@ func (tool Tool) runMySQL(ctx context.Context, catalog string, connection MySQLC
 		return failure(mysqlConnectionError(err))
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, tool.SQL)
+	stmt, err := tx.PrepareContext(ctx, query)
 	if err != nil {
 		return failure(err)
 	}
 	defer stmt.Close()
-	rows, err := stmt.QueryContext(ctx, bound...)
+	rows, err := stmt.QueryContext(ctx, args...)
 	if err != nil {
 		return failure(err)
 	}
 	defer rows.Close()
-
-	maxRows, maxBytes := defaultQueryRows, defaultQueryBytes
-	if tool.MaxRows != nil {
-		maxRows = *tool.MaxRows
-	}
-	if tool.MaxResultBytes != nil {
-		maxBytes = *tool.MaxResultBytes
-	}
-	result, err := mysqlRows(rows, maxRows, maxBytes)
+	columns, err := rows.ColumnTypes()
 	if err != nil {
 		return failure(err)
 	}
-	return Result{Stdout: string(result), ExitCode: 0, mysqlQuery: true}
+	result, count, err := mysqlRows(rows, columns, maxRows, maxBytes)
+	if err != nil {
+		return failure(err)
+	}
+	schema := make([]queryColumn, len(columns))
+	for i, column := range columns {
+		schema[i] = queryColumn{Name: column.Name(), Type: column.DatabaseTypeName()}
+	}
+	return Result{Stdout: string(result), ExitCode: 0, mysqlQuery: true, queryColumns: schema, rowCount: &count}
 }
 
-func mysqlRows(rows *sql.Rows, maxRows, maxBytes int) ([]byte, error) {
-	columns, err := rows.ColumnTypes()
-	if err != nil {
-		return nil, err
-	}
+func mysqlRows(rows *sql.Rows, columns []*sql.ColumnType, maxRows, maxBytes int) ([]byte, int, error) {
 	seen := make(map[string]bool)
 	for _, col := range columns {
 		if seen[col.Name()] {
-			return nil, fmt.Errorf("duplicate column %q; use distinct aliases", col.Name())
+			return nil, 0, fmt.Errorf("duplicate column %q; use distinct aliases", col.Name())
 		}
 		seen[col.Name()] = true
 	}
@@ -279,10 +306,10 @@ func mysqlRows(rows *sql.Rows, maxRows, maxBytes int) ([]byte, error) {
 	size := 0
 	for rows.Next() {
 		if maxRows > 0 && len(records) == maxRows {
-			return nil, fmt.Errorf("query returned more than %d rows; use LIMIT or change maxRows", maxRows)
+			return nil, 0, fmt.Errorf("query returned more than %d rows; use LIMIT or change maxRows", maxRows)
 		}
 		if err := rows.Scan(pointers...); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		record := make(map[string]any, len(columns))
 		for i, value := range values {
@@ -297,7 +324,7 @@ func mysqlRows(rows *sql.Rows, maxRows, maxBytes int) ([]byte, error) {
 		}
 		encoded, err := json.Marshal(record)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if maxBytes > 0 {
 			size += len(encoded) + 1
@@ -305,13 +332,13 @@ func mysqlRows(rows *sql.Rows, maxRows, maxBytes int) ([]byte, error) {
 				size += len(encoded)
 			}
 			if size > maxBytes {
-				return nil, querySizeError(maxBytes)
+				return nil, 0, querySizeError(maxBytes)
 			}
 		}
 		records = append(records, encoded)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var first json.RawMessage
 	if len(records) > 0 {
@@ -319,9 +346,9 @@ func mysqlRows(rows *sql.Rows, maxRows, maxBytes int) ([]byte, error) {
 	}
 	data, err := json.Marshal(map[string]any{"rows": records, "row_count": len(records), "first": first})
 	if maxBytes > 0 && len(data) > maxBytes {
-		return nil, querySizeError(maxBytes)
+		return nil, 0, querySizeError(maxBytes)
 	}
-	return data, err
+	return data, len(records), err
 }
 
 func querySizeError(maxBytes int) error {

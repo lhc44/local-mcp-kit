@@ -37,7 +37,7 @@ func (d *dashboard) pingMySQL(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	db, err := input.Connection.open(d.path, input.Password)
+	db, err := input.Connection.open(d.path, input.Password, false)
 	if err == nil {
 		defer db.Close()
 		err = db.PingContext(ctx)

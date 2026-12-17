@@ -99,11 +99,14 @@ jobs:
             order_id VARCHAR(20) AS (CAST(id AS CHAR(20))) STORED,
             amount_cents INT AS (total_cents) STORED);
           INSERT INTO orders_test.orders (id, total_cents) VALUES (1, 1299), (2, 999);
+          CREATE TABLE orders_test.internal_notes (id INT PRIMARY KEY, note VARCHAR(64));
+          INSERT INTO orders_test.internal_notes VALUES (1, 'fixture note');
           CREATE USER 'fixture_reader'@'%' IDENTIFIED BY 'ci-fixture-reader-password';
           GRANT SELECT ON orders_test.* TO 'fixture_reader'@'%';
           SQL
           export MCP_KIT_MYSQL_TEST_PRIVATE_HOST=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' local-mcp-kit-db)
           python tests/mysql_smoke.py dist/local-mcp-kit 33306
+          python tests/ai_mysql_smoke.py dist/local-mcp-kit 33306
 
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -147,10 +150,13 @@ jobs:
             cat THIRD-PARTY-NOTICES.txt
             printf '\n--- Go runtime and standard library ---\n'
             cat "$(go env GOROOT)/LICENSE"
-            for module in github.com/go-sql-driver/mysql filippo.io/edwards25519 golang.org/x/sys golang.org/x/text github.com/wailsapp/go-webview2; do
+            for module in $(go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}' . | sort -u); do
               printf '\n--- %s ---\n' "$module"
               dir="$(go list -m -f '{{.Dir}}' "$module")"
               cat "$dir/LICENSE"
+              if [[ -f "$dir/NOTICE.txt" ]]; then
+                cat "$dir/NOTICE.txt"
+              fi
             done
           } > dist/THIRD-PARTY-NOTICES.txt
           gh release create "$tag" dist/*.exe dist/SHA256SUMS.txt dist/THIRD-PARTY-NOTICES.txt --repo "$GITHUB_REPOSITORY" \
