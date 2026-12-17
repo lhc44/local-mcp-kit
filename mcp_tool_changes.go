@@ -141,10 +141,21 @@ func publishedToolsSnapshot(path string) (string, error) {
 	for i := range tools {
 		tools[i].Title = "" // Local tool-library alias.
 	}
+	type aiSource struct {
+		Name   string
+		Policy *aiQueryPolicy
+	}
+	var aiSources []aiSource
+	for _, connection := range cfg.MySQL {
+		if connection.AIQuery != nil {
+			aiSources = append(aiSources, aiSource{connection.Name, connection.AIQuery})
+		}
+	}
 	data, err := json.Marshal(struct {
 		Tools []Tool
 		Flows []Flow
-	}{tools, flows})
+		AI    []aiSource
+	}{tools, flows, aiSources})
 	return string(data), err
 }
 

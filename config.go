@@ -79,6 +79,7 @@ type Tool struct {
 	Timeout        int                  `json:"timeoutSeconds,omitempty"`
 	Encoding       string               `json:"encoding,omitempty"`
 	Resources      []string             `json:"resources,omitempty"`
+	AIColumns      []queryColumn        `json:"aiColumns,omitempty"`
 }
 
 type Flow struct {
@@ -127,12 +128,14 @@ type Reference struct {
 }
 
 type Config struct {
-	Version   int               `json:"version"`
-	Tools     []Tool            `json:"tools"`
-	Flows     []Flow            `json:"flows"`
-	Prompts   []Prompt          `json:"prompts,omitempty"`
-	Resources []Resource        `json:"resources,omitempty"`
-	MySQL     []MySQLConnection `json:"mysql,omitempty"`
+	Version         int                   `json:"version"`
+	Tools           []Tool                `json:"tools"`
+	Flows           []Flow                `json:"flows"`
+	Prompts         []Prompt              `json:"prompts,omitempty"`
+	Resources       []Resource            `json:"resources,omitempty"`
+	MySQL           []MySQLConnection     `json:"mysql,omitempty"`
+	AIDrafts        map[string]queryDraft `json:"aiDrafts,omitempty"`
+	AIQueryVersions []queryVersion        `json:"aiQueryVersions,omitempty"`
 }
 
 func emptyConfig() Config {
@@ -262,6 +265,16 @@ func (cfg Config) validate() error {
 			return fmt.Errorf("workflow %s: %w", flow.Name, err)
 		}
 	}
+	if len(cfg.AIDrafts) > maxQueryDrafts || len(cfg.AIQueryVersions) > maxQueryVersions {
+		return errors.New("AI 查询草稿或版本记录数量超过上限")
+	}
+	if cfg.aiQueriesEnabled() {
+		for name := range aiMCPTools {
+			if names[name] {
+				return fmt.Errorf("AI 查询入口 %q 与已有工具或工作流同名，请先调整名称", name)
+			}
+		}
+	}
 	return cfg.validateContextLinks()
 }
 
@@ -299,7 +312,7 @@ func (tool Tool) validate() error {
 	if tool.Kind == "mysql" {
 		return tool.validateMySQL()
 	}
-	if tool.Connection != "" || tool.SQL != "" || len(tool.Bind) != 0 || tool.MaxRows != nil || tool.MaxResultBytes != nil {
+	if tool.AIColumns != nil || tool.Connection != "" || tool.SQL != "" || len(tool.Bind) != 0 || tool.MaxRows != nil || tool.MaxResultBytes != nil {
 		return errors.New("SQL settings require a MySQL tool")
 	}
 	switch tool.Kind {

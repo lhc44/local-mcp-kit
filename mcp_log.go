@@ -22,6 +22,7 @@ type mcpLogSettings struct {
 }
 
 type mcpLogEntry struct {
+	RowCount  *int            `json:"rowCount,omitempty"`
 	At        time.Time       `json:"at"`
 	ElapsedMS int64           `json:"elapsedMs"`
 	Method    string          `json:"method,omitempty"`
@@ -34,8 +35,9 @@ type mcpLogEntry struct {
 }
 
 type mcpTrace struct {
-	settings mcpLogSettings
-	entry    mcpLogEntry
+	summaryOnly bool
+	settings    mcpLogSettings
+	entry       mcpLogEntry
 }
 
 func mcpLogPath(catalog string) string { return catalog + ".mcp-log.json" }
@@ -109,7 +111,7 @@ func (s *mcpSession) finishTrace(trace *mcpTrace, status string, code *int, resp
 	trace.entry.Status = status
 	trace.entry.RPCCode = code
 	trace.entry.ElapsedMS = time.Since(trace.entry.At).Milliseconds()
-	if trace.settings.Mode == "payloads" && len(response) > 0 {
+	if !trace.summaryOnly && trace.settings.Mode == "payloads" && len(response) > 0 {
 		trace.entry.Response = mcpLogPayload(response)
 	}
 	err := withConfigLock(mcpLogPath(s.catalogPath), func() error {
@@ -154,6 +156,12 @@ func (trace *mcpTrace) describe(req rpcRequest) {
 		}
 		if json.Unmarshal(req.Params, &params) == nil && len(params.Name) <= metaLimit {
 			trace.entry.Target = params.Name
+			if req.Method == "tools/call" {
+				if _, builtin := aiMCPTools[params.Name]; builtin {
+					trace.summaryOnly = true
+					trace.entry.Request = ""
+				}
+			}
 		}
 	}
 }

@@ -59,9 +59,12 @@ type jsonSchema struct {
 }
 
 type parameterSchema struct {
-	Type        string          `json:"type"`
-	Description string          `json:"description,omitempty"`
-	Default     json.RawMessage `json:"default,omitempty"`
+	Type        string                     `json:"type"`
+	Description string                     `json:"description,omitempty"`
+	Default     json.RawMessage            `json:"default,omitempty"`
+	Properties  map[string]parameterSchema `json:"properties,omitempty"`
+	Required    []string                   `json:"required,omitempty"`
+	Items       *parameterSchema           `json:"items,omitempty"`
 }
 
 func definition(name, description string, inputs map[string]Parameter) toolDefinition {
@@ -79,7 +82,7 @@ func definition(name, description string, inputs map[string]Parameter) toolDefin
 func (c Catalog) definitions() []toolDefinition {
 	list := make([]toolDefinition, 0, len(c.tools)+len(c.flows))
 	for _, tool := range c.config.Tools {
-		if tool.LocalOnly {
+		if !c.published(tool.Name) {
 			continue
 		}
 		list = append(list, definition(tool.Name, tool.Description, tool.Inputs))
@@ -89,6 +92,11 @@ func (c Catalog) definitions() []toolDefinition {
 			continue
 		}
 		list = append(list, definition(flow.Name, flow.Description, flow.Inputs))
+	}
+	if c.config.aiQueriesEnabled() {
+		for _, tool := range aiMCPTools {
+			list = append(list, tool)
+		}
 	}
 	slices.SortFunc(list, func(a, b toolDefinition) int {
 		if a.Name < b.Name {
@@ -162,7 +170,7 @@ func (s *mcpSession) writeFrame(trace *mcpTrace, message any) ([]byte, error) {
 		return nil, s.writeErr
 	}
 	writer := s.out
-	if trace != nil && trace.settings.Mode == "payloads" {
+	if trace != nil && !trace.summaryOnly && trace.settings.Mode == "payloads" {
 		writer = io.MultiWriter(s.out, &payload)
 	}
 	err := writeJSON(writer, message, false)
@@ -365,8 +373,18 @@ func (s *mcpSession) notification(req rpcRequest) {
 
 func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, key string, params map[string]json.RawMessage, modern bool) {
 	var name string
-	var args map[string]json.RawMessage
-	if json.Unmarshal(params["name"], &name) != nil || !catalog.published(name) {
+	args := make(map[string]json.RawMessage)
+	if json.Unmarshal(params["name"], &name) != nil {
+		s.replyError(trace, id, -32602, "Unknown or missing tool name")
+		return
+	}
+	_, builtin := aiMCPTools[name]
+	builtin = builtin && catalog.config.aiQueriesEnabled()
+	if trace != nil && (builtin || catalog.tools[name].AIColumns != nil) {
+		trace.summaryOnly = true
+		trace.entry.Request = ""
+	}
+	if !builtin && !catalog.published(name) {
 		s.replyError(trace, id, -32602, "Unknown or missing tool name")
 		return
 	}
@@ -391,7 +409,15 @@ func (s *mcpSession) call(trace *mcpTrace, catalog Catalog, id json.RawMessage, 
 	go func() {
 		defer s.workers.Done()
 		defer cancel()
-		result := catalog.call(withRunOptions(ctx, runOptions{source: "mcp"}), name, args)
+		var result Result
+		if builtin {
+			result = catalog.callAITool(ctx, name, args)
+		} else {
+			result = catalog.call(withRunOptions(ctx, runOptions{source: "mcp"}), name, args)
+		}
+		if trace != nil {
+			trace.entry.RowCount = result.rowCount
+		}
 		s.pendingMu.Lock()
 		cancelled := call.cancelled
 		delete(s.pending, key)

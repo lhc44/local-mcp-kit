@@ -2,9 +2,9 @@
 
 把 Windows 上已有的 **命令行程序、PowerShell、Python、可执行 JAR 和 MySQL 查询** 注册成 MCP 工具。可以先在桌面工作台调试，再交给 Codex、CodeBuddy 等支持 stdio 的 MCP 客户端调用。多个步骤也可以发布成一个工具。
 
-[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.9.2) · [完整使用指南](docs/USER_GUIDE.md) · [整体架构](#整体架构) · [数据存储](#本地数据怎么存) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
+[Windows EXE 下载页](https://github.com/lhc44/local-mcp-kit/releases/tag/v1.10.0) · [完整使用指南](docs/USER_GUIDE.md) · [整体架构](#整体架构) · [数据存储](#本地数据怎么存) · [构建与发布](#从源码构建) · [MIT 许可证](LICENSE)
 
-当前文档对应 Local MCP Kit v1.9.2。
+当前文档对应 Local MCP Kit v1.10.0。
 
 ## 五分钟跑通一个工具
 
@@ -85,16 +85,22 @@ SELECT role_name FROM user_roles WHERE user_id = ? ORDER BY role_name;
 
 MySQL 试运行和工作流内部可以读取 `first`、`rows` 和 `row_count`。直接查询通过 MCP 成功返回时，文本结果只保留 `rows` 和 `row_count`，避免重复返回首行。SQL 的 `LIMIT` 由作者设置，工具另有可配的默认 200 行和 65,536 字节上限。TLS、参数绑定和输出样例见[完整使用指南](docs/USER_GUIDE.md#mysql-查询与最终输出)。
 
+## AI 自主查库和生成查询工具
+
+在 **开发连接 → 编辑连接 → AI 自主查询** 选择「整个库只读」或「指定表或视图」，使用单独的 MySQL 账号授予相应的 SELECT 权限。AI 可以查看已开放的结构、直接发起只读查询，并把常用查询保存成工具。如果数据源含密码、身份证号等字段，可以向 AI 开放省略这些列的视图。
+
+查询工具默认在 **工具库 → AI 查询工具** 审核发布。也可以为指定连接开启自动发布，允许 AI 发布通过试跑的新查询、更新自己的查询逻辑。修改参数或返回字段需要在工作台确认。工作台可查阅版本记录并恢复上一版。[查看完整配置和工具接口](docs/USER_GUIDE.md#ai-自主查库和管理查询工具)
+
 ## 技术栈
 
 | 部分 | 用到的技术 | 在项目中做什么 |
 | --- | --- | --- |
-| 主程序 | Go、Go Modules | 同一个 EXE 提供桌面工作台、命令行和 MCP 服务三个入口。`go.mod` 声明 Go 1.25，发布流水线使用 Go 1.27.x |
+| 主程序 | Go、Go Modules | 同一个 EXE 提供桌面工作台、命令行和 MCP 服务三个入口。`go.mod` 声明 Go 1.26.11，发布流水线使用 Go 1.27.x |
 | Windows 桌面 | Win32、Microsoft Edge WebView2、`go-webview2`、`golang.org/x/sys/windows` | 创建原生窗口和托盘，管理单实例，在窗口内显示工作台 |
 | 工作台前端与 API | HTML、CSS、原生 JavaScript、Go `embed`、`net/http` | 静态文件随 EXE 分发。前端通过本机 HTTP API 加载和保存清单、预览命令、运行工具、查看日志 |
 | MCP 服务 | Go 实现的 JSON-RPC 2.0、stdio | 客户端用 `serve` 启动进程，经标准输入输出发现和调用工具、提示模板及资源 |
 | 命令与工作流 | `os/exec`、`context`、Go 工作流执行器 | 校验入参、启动本机程序、处理超时和取消，按顺序执行步骤并映射 JSON 字段 |
-| 外部数据库 | Go `database/sql`、`go-sql-driver/mysql` | 连接用户配置的 MySQL，执行带参数绑定的只读查询 |
+| 外部数据库 | Go `database/sql`、`go-sql-driver/mysql`、Vitess SQL 解析器 | 连接用户配置的 MySQL，执行带参数绑定的只读查询。AI 查询先检查语句和表授权 |
 | 应用数据 | Go `encoding/json`、文件锁、临时文件替换、Windows DPAPI | 将配置和记录写入本机文件。若在 Windows 选择保存 MySQL 密码，由 DPAPI 加密后单独存放 |
 | 文本编码 | `golang.org/x/text`、Windows 代码页处理 | 识别 UTF-8、UTF-16 及本机代码页，也可手动指定 GBK、GB18030 等编码 |
 | 测试与发布 | Go 测试、Python 集成测试、GitHub Actions | 在 Windows 和 Linux 验证程序，测试 MySQL 与工作流，在 Releases 发布 Windows x64 和 ARM64 EXE |
@@ -150,7 +156,7 @@ flowchart TD
 
 | 数据 | Windows 默认文件或目录 | 保存内容 |
 | --- | --- | --- |
-| 工作区清单 | `%APPDATA%\local-mcp-kit\config.json` | 工具、工作流、提示模板、资源文本和 MySQL 连接定义 |
+| 工作区清单 | `%APPDATA%\local-mcp-kit\config.json` | 工具、工作流、提示模板、资源文本、MySQL 连接定义、AI 草稿和查询版本记录 |
 | 运行记录 | `config.json.history.json` | 最近 50 条，最多 2 MiB。默认保存状态和耗时等摘要，可为工具或工作流开启参数与输出留存 |
 | MCP 协议日志 | `config.json.mcp-log.json` | 最近 100 条，最多 2 MiB。默认摘要，可以暂停，也可以留存请求和响应 JSON |
 | MCP 日志设置 | `config.json.mcp-log-settings.json` | 当前日志记录模式及用于区分清理前后报文的版本号 |
