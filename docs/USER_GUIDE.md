@@ -153,7 +153,7 @@ AI 查询默认超时为 0，Local MCP Kit 持续等待，直到客户端取消�
 
 ### 跨库只读
 
-在 **开发连接 → 编辑连接 → 高级连接选项** 勾选 **允许 AI 跨库只读**，测试并保存。默认关闭。工作区 JSON 中对应字段为 `aiCrossDatabase`，须与 `aiReadOnly` 一同启用。账号仍须通过直接授权获得 SELECT，可授予多个业务库或全局 SELECT。执行查询时遵从 MySQL 的权限检查，包含账号获准读取的系统库。
+在 **开发连接 → 编辑连接 → 高级连接选项** 勾选 **允许 AI 跨库只读**，测试并保存。默认关闭。工作区 JSON 中对应字段为 `aiCrossDatabase`，须与 `aiReadOnly` 一同启用。跨库模式支持直接授予的 SELECT 和 MySQL 只读角色，也接受 SHOW VIEW、SHOW DATABASES 等用于读取元数据的授权。角色权限由 MySQL 展开检查，执行查询时以当前会话的生效权限为准。账号可查询获准读取的业务库和系统库。
 
 - 调用 `describe_database` 并传入 `{"connection":"orders","list_databases":true}` 可列出该账号可见的数据库。
 - 传入 `{"connection":"orders","database":"billing","table":"invoices"}` 可查看指定库的表结构。省略 `database` 时查看连接的默认库。
