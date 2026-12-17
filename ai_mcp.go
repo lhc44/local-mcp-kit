@@ -8,13 +8,15 @@ import (
 )
 
 var aiMCPTools = map[string]toolDefinition{
-	"describe_database": aiDefinition("describe_database", "列出已开放的 MySQL 连接，或分页查看指定连接授权的表和字段。",
+	"describe_database": aiDefinition("describe_database", "列出已开放的 MySQL 连接，或分页查看库、表和字段。连接的 cross_database 为 true 时可以浏览其他数据库。",
 		map[string]parameterSchema{
-			"connection": {Type: "string", Description: "省略时列出可用连接"},
-			"table":      {Type: "string", Description: "可选表名或视图名"},
-			"offset":     {Type: "integer", Description: "上页返回的 next_offset"},
+			"connection":     {Type: "string", Description: "省略时列出可用连接"},
+			"database":       {Type: "string", Description: "查看指定库的结构，省略时使用连接的默认库"},
+			"table":          {Type: "string", Description: "可选表名或视图名"},
+			"list_databases": {Type: "boolean", Description: "跨库模式下设为 true 可列出可见数据库，同时省略 database 和 table"},
+			"offset":         {Type: "integer", Description: "上页返回的 next_offset"},
 		}),
-	"query_readonly": aiDefinition("query_readonly", "在已开放的 MySQL 连接执行一条 SELECT。使用 ? 绑定参数，可查询授权的表或视图。",
+	"query_readonly": aiDefinition("query_readonly", "在已开放的 MySQL 连接执行一条 SELECT。使用 ? 绑定参数。跨库模式可用 库名.表名 查询或关联授权的数据。",
 		map[string]parameterSchema{
 			"connection": {Type: "string", Description: "describe_database 返回的连接名"},
 			"sql":        {Type: "string", Description: "单条只读 SQL"},
@@ -79,26 +81,23 @@ func (c Catalog) callAITool(ctx context.Context, name string, args map[string]js
 func (c Catalog) dispatchAIQuery(ctx context.Context, name string, args []byte) (any, Result, error) {
 	switch name {
 	case "describe_database":
-		var input struct {
-			Connection string `json:"connection"`
-			Table      string `json:"table"`
-			Offset     int    `json:"offset"`
-		}
+		var input aiDatabaseDescription
 		if err := strictJSON(args, &input); err != nil {
 			return nil, Result{}, err
 		}
 		if input.Connection == "" {
-			if input.Table != "" || input.Offset != 0 {
-				return nil, Result{}, errors.New("分页或查看指定表需要连接名称")
+			if input.ListDatabases || input.Database != "" || input.Table != "" || input.Offset != 0 {
+				return nil, Result{}, errors.New("查看数据库、表结构或分页需要连接名称")
 			}
 			type source struct {
-				Name     string `json:"name"`
-				Database string `json:"database"`
+				Name          string `json:"name"`
+				Database      string `json:"database"`
+				CrossDatabase bool   `json:"cross_database,omitempty"`
 			}
 			connections := make([]source, 0)
 			for _, connection := range c.config.MySQL {
 				if connection.AIReadOnly {
-					connections = append(connections, source{connection.Name, connection.Database})
+					connections = append(connections, source{connection.Name, connection.Database, connection.AICrossDatabase})
 				}
 			}
 			return map[string]any{"connections": connections}, Result{}, nil
@@ -107,7 +106,7 @@ func (c Catalog) dispatchAIQuery(ctx context.Context, name string, args []byte) 
 		if err != nil {
 			return nil, Result{}, err
 		}
-		data, err := c.describeAIQuery(ctx, connection, input.Table, input.Offset)
+		data, err := c.describeAIQuery(ctx, connection, input)
 		return data, Result{}, err
 	case "query_readonly":
 		var input struct {

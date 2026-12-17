@@ -151,6 +151,14 @@ MCP 调用成功时，直接执行 MySQL 查询或以单次 MySQL 查询作为�
 
 AI 查询默认超时为 0，Local MCP Kit 持续等待，直到客户端取消、数据库返回或连接中断。查询使用 SQL 自身的 LIMIT，MySQL 服务器和客户端也可有独立的执行或响应限制。同一个工作区里的同名连接一次只执行一个 AI 查询或结构读取。
 
+### 跨库只读
+
+在 **开发连接 → 编辑连接 → 高级连接选项** 勾选 **允许 AI 跨库只读**，测试并保存。默认关闭。工作区 JSON 中对应字段为 `aiCrossDatabase`，须与 `aiReadOnly` 一同启用。账号仍须通过直接授权获得 SELECT，可授予多个业务库或全局 SELECT。执行查询时遵从 MySQL 的权限检查，包含账号获准读取的系统库。
+
+- 调用 `describe_database` 并传入 `{"connection":"orders","list_databases":true}` 可列出该账号可见的数据库。
+- 传入 `{"connection":"orders","database":"billing","table":"invoices"}` 可查看指定库的表结构。省略 `database` 时查看连接的默认库。
+- 在临时查询、AI 草稿和已发布的 AI 查询工具中，可以用 `SELECT o.id, i.amount FROM orders o JOIN billing.invoices i ON i.order_id = o.id` 跨库关联。SQL 里未带库名的表仍在连接的默认库中查找。
+
 ### AI 查询限制
 
 在 **开发连接 → 编辑连接 → 高级连接选项 → AI 查询限制** 调整以下项目。各项填 0 或留空表示不限。同一连接的临时查询、草稿试跑和已发布的 AI 查询工具会读取这份设置。
@@ -181,7 +189,7 @@ AI 查询默认超时为 0，Local MCP Kit 持续等待，直到客户端取消�
 
 | MCP 工具 | 用法 |
 | --- | --- |
-| `describe_database` | 省略连接时列出开放的数据源。带连接和可选表名时返回字段、类型、键和注释，分页使用返回的 `next_offset` |
+| `describe_database` | 省略连接时列出开放的数据源。传入连接和可选的数据库、表名后查看字段。跨库模式下可用 `list_databases` 列出可见的库，分页使用返回的 `next_offset` |
 | `query_readonly` | 传入连接、单条 SELECT 和按顺序对应 `?` 的参数。支持 JOIN、子查询、聚合和只读 WITH |
 | `list_query_tools` | 列出可编辑查询和草稿。带调用名可读取定义、草稿版本和现有工具版本 |
 | `save_query_tool` | 保存 SQL、输入定义和参数绑定顺序。编辑已有工具需传其版本，继续修改草稿也需传草稿版本 |
