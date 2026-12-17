@@ -57,8 +57,8 @@ with tempfile.TemporaryDirectory() as tmp:
             assert reply["id"] == counter and "error" not in reply, reply
             return reply["result"]
 
-        def call(name, fail=False, **args):
-            reply = rpc("tools/call", name=name, arguments=args)
+        def call(tool_name, /, fail=False, **args):
+            reply = rpc("tools/call", name=tool_name, arguments=args)
             assert reply["isError"] == fail, reply
             assert "first" not in json.loads(reply["content"][0]["text"]), reply
             return json.loads(reply["content"][0]["text"])
