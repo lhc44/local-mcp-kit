@@ -217,7 +217,9 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         assert initialized["result"]["protocolVersion"] == "2025-11-25"
         assert set(initialized["result"]["capabilities"]) == {"tools", "prompts", "resources"}
         c.send("notifications/initialized")
-        listed = c.request(2, "tools/list")["result"]["tools"]
+        legacy_list = c.request(2, "tools/list")["result"]
+        assert "ttlMs" not in legacy_list and "cacheScope" not in legacy_list, legacy_list
+        listed = legacy_list["tools"]
         assert {"local_cli", "normalize_text", "word_count", "text_pipeline"} <= {t["name"] for t in listed}
         definitions = {tool["name"]: tool["inputSchema"] for tool in listed}
         optional = definitions["optional_values"]
@@ -273,20 +275,32 @@ with tempfile.TemporaryDirectory(prefix="Local MCP 测试 ") as tmp:
         assert c.request(19, "tools/call", {"name": "new_initializer"})["error"]["code"] == -32602
 
     with Client() as c:
-        discover = c.request("discover", "server/discover", {"_meta": META})
-        assert "2026-07-28" in discover["result"]["supportedVersions"]
+        discover = c.request("discover", "server/discover")["result"]
+        assert "2026-07-28" in discover["supportedVersions"]
+        assert discover["resultType"] == "complete"
+        assert type(discover["ttlMs"]) is int and discover["ttlMs"] == 0
+        assert discover["cacheScope"] == "private"
         wrong = dict(META)
         wrong["io.modelcontextprotocol/protocolVersion"] = "1900-01-01"
         assert c.request(6, "tools/list", {"_meta": wrong})["error"]["code"] == -32022
-        listed = c.request(7, "tools/list", {"_meta": META})["result"]
-        assert listed["resultType"] == "complete"
+        for method, args, field in [
+            ("tools/list", {}, "tools"),
+            ("prompts/list", {}, "prompts"),
+            ("resources/list", {}, "resources"),
+            ("resources/templates/list", {}, "resourceTemplates"),
+            ("resources/read", {"uri": uri}, "contents"),
+        ]:
+            response = c.request(method, method, {"_meta": META, **args})["result"]
+            assert response["resultType"] == "complete" and field in response, response
+            assert type(response["ttlMs"]) is int and response["ttlMs"] == 0, response
+            assert response["cacheScope"] == "private", response
         result = c.request(8, "tools/call", {
             "_meta": META, "name": "text_pipeline", "arguments": {"text": PHRASE},
         })["result"]
         assert not result["isError"] and json.loads(result["structuredContent"]["stdout"]) == {"words": 5}
+        assert "ttlMs" not in result and "cacheScope" not in result, result
         c_prompt = c.request(20, "prompts/get", {"_meta": META, "name": "count_text", "arguments": {"text": "中文"}})["result"]
         assert c_prompt["resultType"] == "complete" and c_prompt["messages"][0]["content"]["text"] == "Count 中文"
-        assert c.request(21, "resources/read", {"_meta": META, "uri": uri})["result"]["resultType"] == "complete"
         assert c.request(22, "resources/read", {"_meta": META, "uri": "file:///unregistered.txt"})["error"]["code"] == -32602
 
     with Client() as legacy, Client() as modern:
