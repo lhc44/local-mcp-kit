@@ -256,10 +256,13 @@ func (s *mcpSession) receive(line []byte) {
 		}
 	}
 	if req.Method == "server/discover" {
-		s.reply(trace, req.ID, map[string]any{
-			"resultType": "complete", "supportedVersions": supported, "capabilities": capabilities,
-			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": info},
-		}, nil)
+		result := map[string]any{
+			"supportedVersions": supported,
+			"capabilities":      capabilities,
+			"_meta":             map[string]any{"io.modelcontextprotocol/serverInfo": info},
+		}
+		addMCPCacheHints(result)
+		s.reply(trace, req.ID, complete(true, result), nil)
 		return
 	}
 	if req.Method == "initialize" && !modern {
@@ -332,7 +335,18 @@ func (s *mcpSession) receive(line []byte) {
 	case "resources/templates/list":
 		result = map[string]any{"resourceTemplates": []any{}}
 	}
+	if modern {
+		switch req.Method {
+		case "tools/list", "prompts/list", "resources/list", "resources/read", "resources/templates/list":
+			addMCPCacheHints(result)
+		}
+	}
 	s.reply(trace, req.ID, complete(modern, result), nil)
+}
+
+func addMCPCacheHints(result map[string]any) {
+	result["ttlMs"] = 0
+	result["cacheScope"] = "private"
 }
 
 func complete(modern bool, result map[string]any) map[string]any {
